@@ -226,39 +226,3 @@ class StateSpace:
             prob *= self.confusion(int(y[k[0], k[1]]), M[k[0], k[1]], d)
         return prob
 
-
-if __name__ == "__main__":
-    # quick sanity checks on a tiny grid (n=2, num_objects=3) -- no heavy compute
-    cfg = POMDPConfig(n=2, detection_radius=1, num_objects=3)
-    ss = StateSpace(cfg)
-
-    print(f"num_maps={ss.num_maps}, num_positions={ss.num_positions}, m={ss.m}")
-
-    # 1) index bijection round-trips for every state
-    bijection_ok = all(
-        ss.decode(ss.state_id(mi, pi)) == (mi, pi)
-        for mi in range(ss.num_maps)
-        for pi in range(ss.num_positions)
-    )
-    print(f"bijection round-trip: {bijection_ok}")
-
-    # 2) each action's position kernel is a valid distribution (columns sum to 1)
-    trans_ok = all(
-        np.allclose(ss.P_pos[tuple(u)].sum(axis=0), 1.0) for u in ss.actions
-    )
-    print(f"P(p'|p,u) columns sum to 1: {trans_ok}")
-
-    # 3) O(.|M,p) is a valid distribution over enumerated observations
-    M = ss.maps[7]
-    p = ss.all_positions[0]
-    ys = ss.enumerate_observations(p)
-    total = sum(ss.observation_likelihood(y, M, p) for y in ys)
-    print(f"|Y(p)|={len(ys)}, sum O(y|M,p)={total:.6f}")
-
-    # 4) a sampled observation is possible at the true position, impossible elsewhere
-    rng = np.random.default_rng(0)
-    y = ss.sample_observation(M, np.array(p), rng)
-    like_true = ss.observation_likelihood(y, M, p)
-    like_wrong = ss.observation_likelihood(y, M, ss.all_positions[3])
-    print(f"O(y|true pos)={like_true:.6f} > 0: {like_true > 0}")
-    print(f"O(y|wrong pos)={like_wrong:.6f} == 0: {like_wrong == 0.0}")

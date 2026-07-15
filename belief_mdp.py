@@ -4,6 +4,7 @@ from filter_exact import NonlinearFilter
 from costs import CostModel
 from quantization import TypeLattice
 import numpy as np
+import scipy.sparse as sp
 import time
 
 
@@ -31,6 +32,9 @@ class FiniteBeliefMDP:
         self.index = None        # lattice-point key -> row index
         self.C = None            # stage costs, shape (num_points, num_actions)
         self.eta_n = None         # eta_n[i][a] = list of (j, prob)
+
+        # filled lazily by transition_matrices() (one sparse kernel per action)
+        self.P_action = None
 
         # filled by value_iteration()
         self.V = None
@@ -170,28 +174,52 @@ class FiniteBeliefMDP:
 
     # ==== value iteration ====
 
-    def value_iteration(self, verbose=True):
+    def transition_matrices(self):
+        """Per-action sparse kernels P_a with P_a[i,j] = eta_N(j | pi_i, u_a).
+
+        Assembling eta_n once as num_actions CSR matrices turns the Bellman
+        backup into vectorised matrix-vector products: the Q-value column for
+        action a is C[:,a] + beta * (P_a @ V). Cached on first use (also valid
+        after a build is restored from a checkpoint, since it reads eta_n).
+        """
+        if self.P_action is not None:
+            return self.P_action
+
+        num_points = len(self.points)
+        mats = []
+        for a in range(len(self.actions)):
+            rows, cols, data = [], [], []
+            for i in range(num_points):
+                for j, prob in self.eta_n[i][a]:
+                    rows.append(i)
+                    cols.append(j)
+                    data.append(prob)
+            mats.append(sp.csr_matrix((data, (rows, cols)),
+                                      shape=(num_points, num_points)))
+        self.P_action = mats
+        return mats
+
+    def bellman_backup(self, V):
+        """One vectorised backup: return (Q, V_new, policy) for value vector V."""
         num_points = len(self.points)
         num_actions = len(self.actions)
+        P = self.transition_matrices()
+
+        Q = np.empty((num_points, num_actions))
+        for a in range(num_actions):
+            Q[:, a] = self.C[:, a] + self.beta * (P[a] @ V)
+        return Q, Q.min(axis=1), Q.argmin(axis=1).astype(int)
+
+    def value_iteration(self, verbose=True):
+        num_points = len(self.points)
+        t0 = time.time()
 
         V = np.zeros(num_points)
         policy = np.zeros(num_points, dtype=int)
+        diff = np.inf
 
         for sweep in range(self.config.vi_max_iter):
-            V_new = np.empty(num_points)
-            for i in range(num_points):
-                best = np.inf
-                best_a = 0
-                for a in range(num_actions):
-                    q = self.C[i, a]
-                    for j, prob in self.eta_n[i][a]:
-                        q += self.beta * prob * V[j]
-                    if q < best:
-                        best = q
-                        best_a = a
-                V_new[i] = best
-                policy[i] = best_a
-
+            _, V_new, policy = self.bellman_backup(V)
             diff = np.max(np.abs(V_new - V))
             V = V_new
             if diff < self.config.vi_tol:
@@ -202,7 +230,7 @@ class FiniteBeliefMDP:
         self.iterations = sweep + 1
         if verbose:
             print(f"value iteration: {self.iterations} sweeps, final delta={diff:.2e}, "
-                  f"V in [{V.min():.3f}, {V.max():.3f}]")
+                  f"V in [{V.min():.3f}, {V.max():.3f}], {time.time() - t0:.2f}s")
         return V, policy
 
     # ==== using the policy ====
