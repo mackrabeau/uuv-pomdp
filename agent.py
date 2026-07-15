@@ -3,15 +3,12 @@ import numpy as np
 from math import floor
 from scipy.ndimage import convolve
 from config import POMDPConfig
-import random
-import itertools as IT
-
 
 class Agent:
 
     def __init__(self, pos_init, config: POMDPConfig):
         self.config = config
-        self.r = config.r
+        self.r = config.detection_radius
         self.n = config.n
 
         # initial belief of mine distribution

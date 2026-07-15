@@ -18,7 +18,7 @@ class Environment:
         self.n = config.n
 
         # detection radius
-        self.r = config.r
+        self.r = config.detection_radius
 
         # false observation probability (from confusion matrix)
         self.EPSILON = config.epsilon

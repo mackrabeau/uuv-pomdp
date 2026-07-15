@@ -4,39 +4,11 @@ import numpy as np
 def _default_actions():
     return np.array([(x, y) for x in [0, 1, -1] for y in [0, 1, -1]])
 
-def _delta(n, r):
-    """
-    return a dictionary of a cells adjacent to the key, which is a position p = (i,j)
-    """
-    
-    delta_p = {}
-
-    for i in range(n):
-        for j in range(n):
-
-            delta_p[(i,j)] = []
-            pos = np.array([i,j])
-            for row in range(- r, r + 1):
-                for col in range(-r, r + 1):
-
-                    delta = np.array([row,col])
-
-                    if np.linalg.norm(delta) > r:
-                        continue
-
-                    k = pos + delta
-
-                    # make sure object is in the grid
-                    if k[0] >= n or k[0] <  0 or k[1] >= n or k[1] <  0:
-                        continue
-
-                    delta_p[(i,j)].append(delta)
-    return delta_p
-
 @dataclass
 class POMDPConfig:
-    n: int
-    r: int
+    n: int = 2
+    detection_radius: int = 1
+    num_objects: int = 3               # L from paper
     rho_mine: float = 0.1
     rho_obj: float = 0.1
     slip_prob: float = 0.01
@@ -44,13 +16,19 @@ class POMDPConfig:
     epsilon: float = 0.01
     actions: list = field(default_factory=_default_actions)
     observations_probs: dict = field(default_factory=dict)
-    lambda_prox: float = 1.0
     d_min: float = 1.0
     max_depth: int = 5
     beta: float = 0.98
-    delta_p: dict = field(default_factory=dict)
     seed: int =42
     use_pos_update: bool = True
 
-    def __post_init__(self):
-        self.delta_p = _delta(self.n, self.r)
+    # ==== belief-MDP stage cost ====
+    lambda_exp: float = 1.0           # exploration vs safety trade-off
+    lambda_mine: float = 10.0         # safety weight for mines (>> lambda_obj)
+    lambda_obj: float = 1.0           # safety weight for non-mine objects
+
+    # ==== belief quantization + value iteration ====
+    N_res: int = 2                    # type-lattice resolution
+    vi_tol: float = 1e-6              # value-iteration convergence tolerance
+    vi_max_iter: int = 1000           # value-iteration iteration cap
+
