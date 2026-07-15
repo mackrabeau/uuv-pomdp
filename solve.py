@@ -15,6 +15,7 @@ import csv
 import json
 import os
 import pickle
+import sys
 import time
 
 import numpy as np
@@ -705,8 +706,15 @@ def main(argv=None):
     pa.add_argument("--episodes", type=int, default=50)
     pa.add_argument("--n-values", type=int, nargs="+", default=[1, 2, 3])
 
+    # default to the "all" subcommand when none is given (also for flags-only)
+    if argv is None:
+        argv = sys.argv[1:]
+    commands = {"solve", "eval", "sweep", "all"}
+    if not argv or argv[0] not in commands:
+        argv = ["all"] + list(argv)
+
     args = parser.parse_args(argv)
-    command = args.command or "all"
+    command = args.command
     cache = not args.no_cache
     ckpt_s = args.checkpoint_seconds
 
