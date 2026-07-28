@@ -14,6 +14,7 @@ class NonlinearFilter:
  
     def __init__(self, state_space):
         self.ss = state_space
+        self._O_stack = None
 
     # ==== building blocks ====
 
@@ -55,6 +56,39 @@ class NonlinearFilter:
         """G(y|pi,u): predictive probability of a single observation y."""
         predicted = self._predict(pi, u)
         return float((predicted * self._obs_matrix(y)).sum())
+
+    def obs_stack(self):
+        """O(y|.) matrices for every distinct observation, stacked as
+        (|Y|, num_maps, num_positions). Observations are enumerated per
+        position and de-duplicated: positions with the same clipping pattern
+        Delta(p) share observations, and each shared y gets one matrix with
+        positive likelihood at every compatible position. Built once on
+        first use.
+        """
+        if self._O_stack is None:
+            ss = self.ss
+            cache = {}
+            for p in ss.all_positions:
+                for y in ss.enumerate_observations(p):
+                    key = y.tobytes()
+                    if key not in cache:
+                        cache[key] = self._obs_matrix(y)
+            self._O_stack = np.stack(list(cache.values()))
+        return self._O_stack
+
+    def successors(self, pi, u):
+        """All positive-probability belief updates after action u, vectorised.
+
+        Returns (probs, next_beliefs) where probs[i] = G(y_i | pi, u) and
+        next_beliefs[i] = F(pi, y_i, u) as a (num_maps, num_positions) array,
+        over every observation y_i with G(y_i | pi, u) > 0.
+        """
+        predicted = self._predict(pi, u)
+        joint = predicted[None] * self.obs_stack()   # (|Y|, num_maps, num_pos)
+        prob = joint.sum(axis=(1, 2))
+        valid = prob > 0
+        pv = prob[valid]
+        return pv, joint[valid] / pv[:, None, None]
 
     def G(self, pi, u):
         """Predictive observation law (eq. predictive-observation).

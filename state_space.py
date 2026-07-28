@@ -4,7 +4,7 @@ import itertools as it
 
 class StateSpace:
 
-    # sentinel for cells that are out of sensor range (produce no reading)
+    # sentinel for offsets that are out of range/bounds (produce no reading)
     OUT_OF_RANGE = -1
 
     def __init__(self, config):
@@ -28,7 +28,12 @@ class StateSpace:
         # reverse lookup: position tuple (i,j) -> pos_id
         self.pos_index = {p: i for i, p in enumerate(self.all_positions)}
 
-        # in-range offsets delta for each position
+        # sensor offsets: all displacements with ||delta|| <= r, in a fixed
+        # canonical order. Observations are vectors over this list.
+        self.all_offsets = self.build_offsets()
+        self.obs_len = len(self.all_offsets)
+
+        # Delta(p): per-position indices (into all_offsets) of in-bounds offsets
         self.delta_p = self.delta()
 
         # precompute P(p'|p,u) as a (num_positions, num_positions) matrix per action
@@ -75,27 +80,28 @@ class StateSpace:
                 neighbours.append(cell)
         return neighbours
 
+    def build_offsets(self):
+        """All sensor displacements delta with ||delta|| <= r, in a fixed order.
+
+        Observations are indexed by this list: y[i] is the reading at relative
+        offset all_offsets[i], or OUT_OF_RANGE if that offset is out of bounds.
+        """
+        r = self.detection_radius
+        return [(di, dj)
+                for di in range(-r, r + 1) for dj in range(-r, r + 1)
+                if np.linalg.norm((di, dj)) <= r]
+
     def delta(self):
-        """Dictionary of a cells adjacent to a position p = (i,j)."""
+        """Delta(p) = {delta : ||delta|| <= r, p + delta in G} per position,
+        stored as indices into all_offsets."""
 
         delta_p = {}
         for i in range(self.n):
             for j in range(self.n):
-
-                delta_p[(i, j)] = []
-                pos = np.array([i, j])
-
-                for row in range(-self.detection_radius, self.detection_radius + 1):
-                    for col in range(-self.detection_radius, self.detection_radius + 1):
-
-                        delta = np.array([row, col])
-                        if np.linalg.norm(delta) > self.detection_radius:
-                            continue
-                        k = pos + delta
-                        # make sure object is in the grid
-                        if k[0] >= self.n or k[0] < 0 or k[1] >= self.n or k[1] < 0:
-                            continue
-                        delta_p[(i, j)].append(delta)
+                delta_p[(i, j)] = [
+                    idx for idx, (di, dj) in enumerate(self.all_offsets)
+                    if 0 <= i + di < self.n and 0 <= j + dj < self.n
+                ]
         return delta_p
 
     # ==== transition kernel ====
@@ -173,56 +179,61 @@ class StateSpace:
     def sample_observation(self, M, p, rng):
         """Sample one observation y from O(.|x) for the true state x = (M, p).
 
-        Canonical representation: an (n, n) array of readings, with OUT_OF_RANGE
-        on every cell outside the sensor range Delta(p). Used by the Environment.
+        y_t = {y^delta : delta in Delta(p_t)} from the paper: a vector of
+        length |all_offsets| where y[i] is the class reading at relative offset
+        all_offsets[i], and OUT_OF_RANGE for offsets outside Delta(p). Readings
+        are indexed relative to the agent's (unknown) true position, so y only
+        reveals p through the boundary clipping pattern of Delta(p).
         """
 
-        y = np.full((self.n, self.n), self.OUT_OF_RANGE, dtype=np.int8)
+        y = np.full(self.obs_len, self.OUT_OF_RANGE, dtype=np.int8)
 
-        for delta in self.delta_p[tuple(p)]:
-            k = (p[0] + delta[0], p[1] + delta[1])
-            d = self.d_ratio(delta)
-            probs = [self.confusion(l, M[k[0], k[1]], d) for l in range(self.num_objects)]
-            y[k[0], k[1]] = rng.choice(self.num_objects, p=probs)
+        for idx in self.delta_p[tuple(p)]:
+            di, dj = self.all_offsets[idx]
+            d = self.d_ratio((di, dj))
+            true_class = M[p[0] + di, p[1] + dj]
+            probs = [self.confusion(l, true_class, d) for l in range(self.num_objects)]
+            y[idx] = rng.choice(self.num_objects, p=probs)
 
         return y
 
     def enumerate_observations(self, p):
-        """All canonical observations y reachable from position p.
+        """All observations y possible from position p.
 
-        There are num_objects**|Delta(p)| of them: every in-range cell takes a label
-        in {0,...,num_objects-1}, every out-of-range cell is OUT_OF_RANGE. Used to build G.
+        There are num_objects**|Delta(p)| of them: every offset in Delta(p)
+        takes a label in {0,...,num_objects-1}, every other offset is
+        OUT_OF_RANGE. Used to build G.
         """
 
-        cells = [(p[0] + delta[0], p[1] + delta[1]) for delta in self.delta_p[tuple(p)]]
+        idxs = self.delta_p[tuple(p)]
 
         obs_list = []
-        for combo in it.product(range(self.num_objects), repeat=len(cells)):
-            y = np.full((self.n, self.n), self.OUT_OF_RANGE, dtype=np.int8)
-            for cell, reading in zip(cells, combo):
-                y[cell[0], cell[1]] = reading
+        for combo in it.product(range(self.num_objects), repeat=len(idxs)):
+            y = np.full(self.obs_len, self.OUT_OF_RANGE, dtype=np.int8)
+            y[idxs] = combo
             obs_list.append(y)
         return obs_list
 
     def observation_likelihood(self, y, M, p):
         """O(y|x) = prod_{delta in Delta(p)} rho_delta(y^delta | M^{p+delta}).
 
-        Returns 0 if y's observed cells don't match Delta(p) exactly, since such
-        a reading is impossible from position p (this is what disambiguates
-        position during filtering).
+        Returns 0 if the offsets carrying readings don't match Delta(p): a
+        position whose boundary clipping pattern differs cannot have produced
+        y. Interior positions share the same (full-disk) Delta, so there the
+        reading pattern alone does not identify the position -- localization
+        must come from the map content. This is the SLAM coupling.
         """
 
-        in_range = self.delta_p[tuple(p)]
+        idxs = self.delta_p[tuple(p)]
 
-        expected = set((p[0] + delta[0], p[1] + delta[1]) for delta in in_range)
-        observed = set(zip(*np.where(y != self.OUT_OF_RANGE)))
-        if expected != observed:
+        observed = np.flatnonzero(y != self.OUT_OF_RANGE)
+        if len(observed) != len(idxs) or not np.array_equal(observed, idxs):
             return 0.0
 
         prob = 1.0
-        for delta in in_range:
-            k = (p[0] + delta[0], p[1] + delta[1])
-            d = self.d_ratio(delta)
-            prob *= self.confusion(int(y[k[0], k[1]]), M[k[0], k[1]], d)
+        for idx in idxs:
+            di, dj = self.all_offsets[idx]
+            d = self.d_ratio((di, dj))
+            prob *= self.confusion(int(y[idx]), M[p[0] + di, p[1] + dj], d)
         return prob
 

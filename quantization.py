@@ -33,31 +33,26 @@ class TypeLattice:
     # ==== quantizer Q_N ====
 
     def quantize(self, pi):
-        """Q_N(pi): nearest lattice point to pi under the l2 metric.
+        """Q_N(pi): nearest lattice point to pi under the l2 metric."""
+        return self.quantize_batch(np.asarray(pi, dtype=float)[None])[0] / self.N
+
+    def quantize_batch(self, pi_batch):
+        """Q_N for a batch of beliefs (rows), returned as integer counts (K, m).
 
         Minimising sum_i (k_i/N - pi_i)^2 s.t. sum_i k_i = N, k_i in Z_+ is the
         largest-remainder rounding: floor(N*pi), then hand the leftover units to
-        the largest fractional parts.
+        the largest fractional parts. Rows sum to 1, so floor never over-counts
+        and the deficit is always non-negative.
         """
         N = self.N
-        x = np.asarray(pi, dtype=float) * N
-
-        k = np.floor(x).astype(int)
+        x = np.asarray(pi_batch, dtype=float) * N
+        k = np.floor(x).astype(np.int64)
         frac = x - k
-        deficit = N - int(k.sum())
-
-        if deficit > 0:
-            # give +1 to the 'deficit' entries with the largest fractional part
-            idx = np.argsort(-frac)[:deficit]
-            k[idx] += 1
-        elif deficit < 0:
-            # numerical over-count: remove units from smallest fractional parts
-            # (restricted to entries that still have mass to give back)
-            givable = np.where(k > 0)[0]
-            order = givable[np.argsort(frac[givable])]
-            k[order[:(-deficit)]] -= 1
-
-        return k / N
+        deficit = N - k.sum(axis=1)                    # (K,), >= 0
+        if np.any(deficit > 0):
+            ranks = np.argsort(np.argsort(-frac, axis=1), axis=1)
+            k += (ranks < deficit[:, None]).astype(np.int64)
+        return k
 
     # ==== covering radius ====
 

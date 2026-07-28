@@ -12,6 +12,7 @@ Default scenario: n = 2 grid, detection_radius = 1, num_objects = 2
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import pickle
@@ -45,9 +46,18 @@ CKPT_DIR = os.path.join(RESULTS_DIR, "checkpoints")
 # ============================================================
 
 def _cache_key(config):
-    """Filename-safe key identifying a build/solve by its config."""
+    """Filename-safe key identifying a build/solve by its config.
+
+    The checkpointed tables (C, eta_n, V) depend on every model parameter, not
+    just the sizes, so the key includes a hash of them -- otherwise changing
+    e.g. lambda_mine would silently reuse a stale build.
+    """
+    params = (config.q_mine, config.q_obj, config.slip_prob, config.epsilon,
+              config.d_min, config.beta, config.lambda_exp,
+              config.lambda_mine, config.lambda_obj)
+    tag = hashlib.md5(repr(params).encode()).hexdigest()[:8]
     return (f"n{config.n}_r{config.detection_radius}"
-            f"_L{config.num_objects}_N{config.N_res}")
+            f"_L{config.num_objects}_N{config.N_res}_{tag}")
 
 
 def _save_build(mdp, path):
@@ -67,9 +77,6 @@ def _load_build(mdp, path):
     mdp.index = {mdp._key(pt): i for i, pt in enumerate(mdp.points)}
     mdp.C = d["C"]
     mdp.eta_n = d["eta_n"]
-    # rebuild the observation cache (O_stack / entropy masks) needed by stage_cost;
-    # this is the cheap part of build(), so recomputing it is fine.
-    mdp._precompute_observations()
     return mdp
 
 
@@ -151,11 +158,11 @@ def make_prior(config):
     if config.num_objects == 1:
         return np.array([1.0])
     if config.num_objects == 2:
-        return np.array([1.0 - config.rho_mine, config.rho_mine])
+        return np.array([1.0 - config.q_mine, config.q_mine])
     q = np.zeros(config.num_objects)
-    q[0] = 1.0 - config.rho_mine - config.rho_obj
-    q[1] = config.rho_mine
-    q[2] = config.rho_obj
+    q[0] = 1.0 - config.q_mine - config.q_obj
+    q[1] = config.q_mine
+    q[2] = config.q_obj
     return q
 
 
@@ -235,7 +242,7 @@ def policy_random(mdp, belief, rng):
 
 def policy_greedy(mdp, belief, rng):
     """Myopic baseline: minimise the one-step stage cost c_N(pi,u)."""
-    costs = [mdp.stage_cost(belief, u) for u in mdp.actions]
+    costs = [mdp.costs.stage_cost(belief, u) for u in mdp.actions]
     return mdp.actions[int(np.argmin(costs))]
 
 
@@ -279,7 +286,7 @@ def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
         u = policy(mdp, belief, policy_rng)
         actions.append(tuple(int(x) for x in u))
 
-        cost = mdp.stage_cost(belief, u)
+        cost = mdp.costs.stage_cost(belief, u)
         step_costs.append(cost)
         disc_cost += discount * cost
         discount *= config.beta

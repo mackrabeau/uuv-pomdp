@@ -32,6 +32,10 @@ class CostModel:
         # label at each cell for every map: (num_maps, num_cells), flat cell index i*n+j
         self.label_map = ss.maps.reshape(ss.num_maps, self.num_cells)
 
+        # per-label masks for the vectorised factorized entropy H_fact
+        self._cell_masks = [(self.label_map == l).astype(float)
+                            for l in range(ss.num_objects)]
+
         # safety weight of each (map, cell): lambda_{M^k}  -> (num_maps, num_cells)
         self.lam_mc = self.lam[self.label_map]
 
@@ -46,42 +50,36 @@ class CostModel:
     # ==== factorized Shannon entropy ====
 
     @staticmethod
-    def entropy(mu):
-        """H(mu) = -sum_a mu(a) log mu(a), with 0 log 0 = 0 (natural log)."""
-        mu = np.asarray(mu, dtype=float)
-        nz = mu[mu > 0]
-        return float(-np.sum(nz * np.log(nz)))
+    def _xlogx(a):
+        """Elementwise a*log(a) with the convention 0*log 0 = 0."""
+        a = np.asarray(a, dtype=float)
+        out = np.zeros_like(a)
+        nz = a > 0
+        out[nz] = a[nz] * np.log(a[nz])
+        return out
+
+    def H_fact_batch(self, B_batch):
+        """H_fact for a batch of beliefs, shape (K, num_maps, num_positions)."""
+        pos_marg = B_batch.sum(axis=1)                 # (K, num_positions)
+        map_marg = B_batch.sum(axis=2)                 # (K, num_maps)
+
+        H = -self._xlogx(pos_marg).sum(axis=1)         # position-marginal entropy
+        for mask in self._cell_masks:                  # per-cell map-marginal entropy
+            H -= self._xlogx(map_marg @ mask).sum(axis=1)
+        return H
 
     def H_fact(self, pi):
         """H_fact(pi) = H(pi^pos) + sum_k H(pi^k)."""
         ss = self.ss
-        B = pi.reshape(ss.num_maps, ss.num_positions)
-
-        # position marginal
-        pos_marginal = B.sum(axis=0)
-
-        # map cell marginals: cell_marginal[k, l] = P(M^k = l)
-        map_marginal = B.sum(axis=1)                 # over positions -> (num_maps,)
-        cell_marginal = np.zeros((self.num_cells, ss.num_objects))
-        for l in range(ss.num_objects):
-            mask = (self.label_map == l)             # (num_maps, num_cells)
-            cell_marginal[:, l] = mask.T @ map_marginal
-
-        h = self.entropy(pos_marginal)
-        for k in range(self.num_cells):
-            h += self.entropy(cell_marginal[k])
-        return h
+        B = np.asarray(pi).reshape(1, ss.num_maps, ss.num_positions)
+        return float(self.H_fact_batch(B)[0])
 
     # ==== exploration cost (expected one-step info gain) ====
 
-    # check if this is eqivalent to self.H_fact(pi), instead of taking the expected value 
-    # this is very expensive 
-
     def c_exp(self, pi, u):
         """c_exp = E_{y~G}[H_fact(F(pi,y,u))] - H_fact(pi)  (eq. c-exp)."""
-        expected_H = 0.0
-        for y, prob in self.filt.G(pi, u):
-            expected_H += prob * self.H_fact(self.filt.F(pi, y, u))
+        probs, next_beliefs = self.filt.successors(pi, u)
+        expected_H = float(probs @ self.H_fact_batch(next_beliefs))
         return expected_H - self.H_fact(pi)
 
 
