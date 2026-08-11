@@ -88,6 +88,38 @@ class CostModel:
         expected_H = float(probs @ self.H_fact_batch(next_beliefs))
         return expected_H - self.H_fact(pi)
 
+    # ==== Rao exploration surrogate (map Hamming diversity) ====
+
+    def I_rao(self, pi):
+        """Expected pairwise Hamming distance under the map marginal.
+
+        For each cell k, if p_l = pi^k(l), the collision probability is
+        sum_l p_l^2 and the expected Hamming contribution is 1 - sum_l p_l^2.
+        This is a metric-style map uncertainty (vs Shannon entropy); see the
+        note in quantization.py.
+        """
+        ss = self.ss
+        map_marg = np.asarray(pi).reshape(ss.num_maps, ss.num_positions).sum(axis=1)
+        total = 0.0
+        for mask in self._cell_masks:
+            p = map_marg @ mask          # per-cell label mass, shape (num_cells,)
+            total += float(np.sum(1.0 - p * p))
+        return total
+
+    def I_rao_batch(self, B_batch):
+        """I_rao for a batch of beliefs, shape (K, num_maps, num_positions)."""
+        map_marg = B_batch.sum(axis=2)   # (K, num_maps)
+        total = np.zeros(B_batch.shape[0])
+        for mask in self._cell_masks:
+            p = map_marg @ mask          # (K, num_cells)
+            total += np.sum(1.0 - p * p, axis=1)
+        return total
+
+    def c_rao(self, pi, u):
+        """c_rao = E_y[I_rao(F(pi,y,u))] - I_rao(pi)  (myopic Rao info-gain)."""
+        probs, next_beliefs = self.filt.successors(pi, u)
+        expected = float(probs @ self.I_rao_batch(next_beliefs))
+        return expected - self.I_rao(pi)
 
     # ==== safety cost ====
 

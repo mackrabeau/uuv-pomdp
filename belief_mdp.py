@@ -36,10 +36,11 @@ class FiniteBeliefMDP:
         # filled lazily by transition_matrices() (one sparse kernel per action)
         self.P_action = None
 
-        # filled by value_iteration()
+        # filled by value_iteration() / solve()
         self.V = None
         self.policy = None
         self.iterations = None
+        self.solve_time = None
 
     # ==== helpers ====
 
@@ -150,10 +151,34 @@ class FiniteBeliefMDP:
                   f"V in [{V.min():.3f}, {V.max():.3f}], {time.time() - t0:.2f}s")
         return V, policy
 
-    # ==== using the policy ====
+    # ==== solve (same entry point as PerseusPBVI.solve) ====
+
+    def solve(self, verbose=True):
+        """Build the finite MDP (if needed) and run value iteration.
+
+        Mirrors PerseusPBVI.solve(): after this call, .V / .policy / .action_for /
+        .value are ready for simulation.
+        """
+        t0 = time.time()
+        if self.points is None:
+            self.build(verbose=verbose)
+        self.value_iteration(verbose=verbose)
+        self.solve_time = time.time() - t0
+        return self.V, self.policy
+
+    # ==== using the value function / policy ====
+
+    def value(self, pi):
+        """V(Q_N(pi)): optimal cost-to-go at the quantized belief."""
+        i = self.index[self._key(self.lattice.quantize(pi))]
+        return float(self.V[i])
 
     def action_for(self, pi):
         """Greedy action for an arbitrary belief: quantize, then look up policy."""
         i = self.index[self._key(self.lattice.quantize(pi))]
         return self.actions[self.policy[i]]
+
+
+# Alias so Exact VI and Perseus PBVI read as peer solvers.
+ExactVI = FiniteBeliefMDP
 

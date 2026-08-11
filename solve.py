@@ -1,14 +1,14 @@
 """solve.py -- build, solve, simulate, and evaluate the UUV belief-MDP.
 
-Subcommands (all results are written under results/):
-    solve        build + solve, then run ONE UUV rollout and visualize it
-    eval         Monte-Carlo evaluation of the optimal policy vs. baselines
-    sweep        N_res near-optimality sweep (validates the quantization theorem)
-    convergence  per-step map-belief convergence vs. the true map, per policy
-    all          run solve, eval, sweep, and convergence in sequence (default)
+Shared runtime helpers (priors, simulation, policies, checkpointed Exact VI).
+Paper experiment phases with wandb logging live under tests/:
 
-Default scenario: n = 2 grid, detection_radius = 1, num_objects = 2
-(empty/mine), quantization resolution N = 3, horizon = 5.
+    python -m tests.solver_validation     # Phase 1: Exact VI vs PBVI
+    python -m tests.policy_comparison     # Phase 2: random/greedy/shannon/rao
+    python -m tests.noise_sensitivity     # Phase 3: (eps, zeta) sweep
+
+Legacy CLI (local JSON/CSV + matplotlib under results/):
+    solve / eval / sweep / convergence / all
 """
 
 import argparse
@@ -174,12 +174,15 @@ def build_and_solve(config, verbose=True, cache=True, ckpt_dir=CKPT_DIR,
     With cache=True, the build tables and value-iteration progress are saved to
     `ckpt_dir` so an interrupted run (laptop sleep/shutdown) can resume instead
     of starting over. Re-running with the same config picks up where it left off.
+
+    Same end state as ExactVI(config).solve(): .V / .policy / .action_for / .value
+    are ready.
     """
     mdp = FiniteBeliefMDP(config)
+    t0 = time.time()
 
     if not cache:
-        mdp.build(verbose=verbose)
-        mdp.value_iteration(verbose=verbose)
+        mdp.solve(verbose=verbose)
     else:
         os.makedirs(ckpt_dir, exist_ok=True)
         key = _cache_key(config)
@@ -199,6 +202,7 @@ def build_and_solve(config, verbose=True, cache=True, ckpt_dir=CKPT_DIR,
         checkpointed_value_iteration(mdp, vi_path,
                                      checkpoint_seconds=checkpoint_seconds,
                                      resume=True, verbose=verbose)
+        mdp.solve_time = time.time() - t0
 
     if verbose:
         print(f"  |X| = m = {mdp.ss.m}, |Pi_N| = {len(mdp.points)}, "
@@ -207,14 +211,13 @@ def build_and_solve(config, verbose=True, cache=True, ckpt_dir=CKPT_DIR,
 
 
 def value_at_initial_belief(mdp, config, p0=None):
-    """V_N(Q_N(pi_0)) = optimal cost-to-go at the start belief = J(gamma_n)."""
+    """V(pi_0) = optimal cost-to-go at the start belief."""
     ss = mdp.ss
     if p0 is None:
         p0 = ss.all_positions[0]
     q = make_prior(config)
     pi0 = mdp.filter.initial_belief(tuple(p0), q)
-    i = mdp.index[mdp._key(mdp.lattice.quantize(pi0))]
-    return float(mdp.V[i])
+    return mdp.value(pi0)
 
 
 def belief_summary(mdp, belief):
@@ -236,23 +239,35 @@ def _map_id(ss, M):
     return mid
 
 
-def belief_metrics(mdp, belief, true_map):
-    """Belief quality against the true map M*.
+def belief_metrics(mdp, belief, true_map, true_pos=None):
+    """Belief quality against the true map M* (and optional true position).
 
-    Returns pi^map(M*) (probability mass on the true map), the expected
-    Hamming error E[d_M(M, M*)] = sum_k (1 - pi^k(M*_k)) under the map
-    marginal, the factorized entropy H_fact, and the position-marginal
-    entropy H_pos.
+    Returns:
+      p_true_map  -- pi^map(M*)
+      hamming     -- MSEE_map = E[d_H(M, M*)] under the map marginal
+      msee_pos    -- E[||p - p*||_2] under the position marginal (nan if no p*)
+      H_fact, H_pos
     """
     ss = mdp.ss
     B = belief.reshape(ss.num_maps, ss.num_positions)
     map_marg = B.sum(axis=1)
+    pos_marg = B.sum(axis=0)
 
     flat = true_map.reshape(-1)
     p_correct = ((ss.maps.reshape(ss.num_maps, -1) == flat[None, :])
                  * map_marg[:, None]).sum(axis=0)
+
+    if true_pos is None:
+        msee_pos = float("nan")
+    else:
+        tp = np.asarray(true_pos, dtype=float)
+        dists = np.array([np.linalg.norm(np.asarray(p, dtype=float) - tp)
+                          for p in ss.all_positions])
+        msee_pos = float(pos_marg @ dists)
+
     return {"p_true_map": float(map_marg[_map_id(ss, true_map)]),
             "hamming": float(len(flat) - p_correct.sum()),
+            "msee_pos": msee_pos,
             "H_fact": mdp.costs.H_fact(belief),
             "H_pos": mdp.costs.H_pos(belief)}
 
@@ -291,7 +306,7 @@ def confusion_kls(ss):
 # ============================================================
 
 def policy_optimal(mdp, belief, rng):
-    """gamma_n: quantize the belief and look up the value-iteration action."""
+    """Solved policy: look up the VI / PBVI action at this belief."""
     return mdp.action_for(belief)
 
 
@@ -301,8 +316,20 @@ def policy_random(mdp, belief, rng):
 
 
 def policy_greedy(mdp, belief, rng):
-    """Myopic baseline: minimise the one-step stage cost c_N(pi,u)."""
+    """Myopic baseline: minimise the one-step stage cost c(pi,u)."""
     costs = [mdp.costs.stage_cost(belief, u) for u in mdp.actions]
+    return mdp.actions[int(np.argmin(costs))]
+
+
+def policy_shannon(mdp, belief, rng):
+    """Myopic Shannon exploration: minimise expected entropy increase c_exp."""
+    costs = [mdp.costs.c_exp(belief, u) for u in mdp.actions]
+    return mdp.actions[int(np.argmin(costs))]
+
+
+def policy_rao(mdp, belief, rng):
+    """Myopic Rao exploration: minimise expected map-Hamming diversity increase."""
+    costs = [mdp.costs.c_rao(belief, u) for u in mdp.actions]
     return mdp.actions[int(np.argmin(costs))]
 
 
@@ -310,6 +337,8 @@ POLICIES = {
     "optimal": policy_optimal,
     "random": policy_random,
     "greedy": policy_greedy,
+    "shannon": policy_shannon,
+    "rao": policy_rao,
 }
 
 
@@ -338,27 +367,35 @@ def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
 
     # per-step belief quality vs the true map (recorded at t=0 and after
     # every update, so each series has horizon+1 entries)
-    metrics = {"p_true_map": [], "hamming": [], "H_fact": [], "H_pos": []}
+    metrics = {"p_true_map": [], "hamming": [], "msee_pos": [],
+               "H_fact": [], "H_pos": []}
 
     def record():
-        for key, val in belief_metrics(mdp, belief, true_map).items():
+        for key, val in belief_metrics(mdp, belief, true_map, true_pos).items():
             metrics[key].append(val)
 
     record()
 
     path = [tuple(int(x) for x in true_pos)]
     actions, obs_labels, step_costs = [], [], []
-    disc_cost = 0.0
+    disc_cost = disc_exp = disc_safe = 0.0
     discount = 1.0
     mine_exposure = 0
+    cost_exp_steps, cost_safe_steps = [], []
 
     for _t in range(horizon):
         u = policy(mdp, belief, policy_rng)
         actions.append(tuple(int(x) for x in u))
 
-        cost = mdp.costs.stage_cost(belief, u)
+        c_exp = mdp.costs.c_exp(belief, u)
+        c_safe = mdp.costs.c_safe(belief, u)
+        cost = config.lambda_exp * c_exp + c_safe
         step_costs.append(cost)
+        cost_exp_steps.append(config.lambda_exp * c_exp)
+        cost_safe_steps.append(c_safe)
         disc_cost += discount * cost
+        disc_exp += discount * config.lambda_exp * c_exp
+        disc_safe += discount * c_safe
         discount *= config.beta
 
         # advance the true position under P(p'|p,u)
@@ -390,7 +427,11 @@ def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
         "path": path,
         "actions": actions,
         "step_costs": step_costs,
+        "step_costs_exp": cost_exp_steps,
+        "step_costs_safe": cost_safe_steps,
         "discounted_cost": disc_cost,
+        "discounted_cost_exp": disc_exp,
+        "discounted_cost_safe": disc_safe,
         "map_accuracy": map_correct / num_cells,
         "map_cells_correct": map_correct,
         "num_cells": num_cells,

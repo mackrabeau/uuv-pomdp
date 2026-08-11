@@ -5,25 +5,13 @@ Implements the randomized PBVI scheme of
     M. T. J. Spaan and N. Vlassis, "Perseus: Randomized Point-based Value
     Iteration for POMDPs", JAIR 24 (2005), 195-220,
 
-and compares it against the exact belief-MDP value iteration in belief_mdp.py.
+Peer of ExactVI / FiniteBeliefMDP in belief_mdp.py: both expose
+    Solver(config).solve(...) -> .V / .policy / .action_for / .value
 
-Adaptation for nonlinear stage cost
------------------------------------
-Classic Perseus stores V as a set of alpha-vectors, which is exact when the
-stage cost is linear in the belief. Here c_safe is linear, but c_exp is an
-entropy information-gain term (a rho-POMDP). Alpha-vector tangents are
-numerically unstable for entropy, so we keep Perseus's *randomized backup
-schedule* and apply the *exact nonlinear* Bellman backup on a finite set B of
-sampled beliefs:
+Phase 1 (Exact VI vs PBVI validation with wandb) lives in
+    python -m tests.solver_validation
 
-    V(b) = min_u  c(b,u) + beta * sum_y G(y|b,u) V( NN_B( F(b,y,u) ) )
-
-where NN_B is nearest-neighbour interpolation onto B. The policy is the
-greedy one-step lookahead under the same backup. This matches exact VI on the
-type lattice when B covers the reachable beliefs, and scales past the lattice
-to larger grids where |Pi_N| is infeasible.
-
-CLI:
+CLI retained for quick local checks:
     python solve_pbvi.py compare   # exact VI vs Perseus (default, small n)
     python solve_pbvi.py pbvi      # Perseus only + one rollout
     python solve_pbvi.py scale     # Perseus on larger grids (exact VI skipped)

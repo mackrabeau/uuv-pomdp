@@ -10,8 +10,8 @@ class POMDPConfig:
     n: int = 2                        # grid side length
     detection_radius: int = 1         # sensor range r
     num_objects: int = 3              # L: number of labels (0 = empty)
-    q_mine: float = 0.3               # map prior q(1)
-    q_obj: float = 0.1                # map prior q(2)
+    q_mine: float = 1/3               # map prior q(1)
+    q_obj: float = 1/3                # map prior q(2)
     slip_prob: float = 0.01           # zeta: transition slip probability
     epsilon: float = 0.01             # confusion-matrix noise
     actions: list = field(default_factory=_default_actions)
