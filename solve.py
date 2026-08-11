@@ -1,10 +1,11 @@
 """solve.py -- build, solve, simulate, and evaluate the UUV belief-MDP.
 
 Subcommands (all results are written under results/):
-    solve   build + solve, then run ONE UUV rollout and visualize it
-    eval    Monte-Carlo evaluation of the optimal policy vs. baselines
-    sweep   N_res near-optimality sweep (validates the quantization theorem)
-    all     run solve, eval, and sweep in sequence (default)
+    solve        build + solve, then run ONE UUV rollout and visualize it
+    eval         Monte-Carlo evaluation of the optimal policy vs. baselines
+    sweep        N_res near-optimality sweep (validates the quantization theorem)
+    convergence  per-step map-belief convergence vs. the true map, per policy
+    all          run solve, eval, sweep, and convergence in sequence (default)
 
 Default scenario: n = 2 grid, detection_radius = 1, num_objects = 2
 (empty/mine), quantization resolution N = 3, horizon = 5.
@@ -226,6 +227,65 @@ def belief_summary(mdp, belief):
     return pos_hat, map_hat, H
 
 
+def _map_id(ss, M):
+    """Index of map M in ss.maps (enumeration is base-L, first cell most
+    significant, matching itertools.product order)."""
+    mid = 0
+    for v in np.asarray(M, dtype=np.int64).reshape(-1):
+        mid = mid * ss.num_objects + int(v)
+    return mid
+
+
+def belief_metrics(mdp, belief, true_map):
+    """Belief quality against the true map M*.
+
+    Returns pi^map(M*) (probability mass on the true map), the expected
+    Hamming error E[d_M(M, M*)] = sum_k (1 - pi^k(M*_k)) under the map
+    marginal, the factorized entropy H_fact, and the position-marginal
+    entropy H_pos.
+    """
+    ss = mdp.ss
+    B = belief.reshape(ss.num_maps, ss.num_positions)
+    map_marg = B.sum(axis=1)
+
+    flat = true_map.reshape(-1)
+    p_correct = ((ss.maps.reshape(ss.num_maps, -1) == flat[None, :])
+                 * map_marg[:, None]).sum(axis=0)
+    return {"p_true_map": float(map_marg[_map_id(ss, true_map)]),
+            "hamming": float(len(flat) - p_correct.sum()),
+            "H_fact": mdp.costs.H_fact(belief),
+            "H_pos": mdp.costs.H_pos(belief)}
+
+
+def confusion_kls(ss):
+    """KL(rho_d(.|l) || rho_d(.|l')) per label pair and in-range distance.
+
+    These are the theoretical per-observation decay rates of the posterior
+    odds of a wrong label: a cell with true label l, sensed every step at
+    distance dist, has its log-odds of l' driven down by KL per step (SLLN).
+    Infinite KL means one reading separates the labels with certainty.
+    """
+    out = []
+    dists = sorted({float(np.linalg.norm(off)) for off in ss.all_offsets})
+    for dist in dists:
+        d = 1.0 - dist / ss.detection_radius
+        rows = [np.array([ss.confusion(o, l, d) for o in range(ss.num_objects)])
+                for l in range(ss.num_objects)]
+        for lt in range(ss.num_objects):
+            for lw in range(ss.num_objects):
+                if lt == lw:
+                    continue
+                p, q = rows[lt], rows[lw]
+                if np.any((p > 0) & (q == 0)):
+                    kl = float("inf")
+                else:
+                    nz = p > 0
+                    kl = float(np.sum(p[nz] * np.log(p[nz] / q[nz])))
+                out.append({"distance": dist, "true_label": lt,
+                            "wrong_label": lw, "kl": kl})
+    return out
+
+
 # ============================================================
 # (3) policies: optimal + baselines
 # ============================================================
@@ -276,6 +336,16 @@ def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
     belief = mdp.filter.initial_belief(tuple(true_pos), q)
     mine_cells = list(zip(*np.where(true_map == 1)))
 
+    # per-step belief quality vs the true map (recorded at t=0 and after
+    # every update, so each series has horizon+1 entries)
+    metrics = {"p_true_map": [], "hamming": [], "H_fact": [], "H_pos": []}
+
+    def record():
+        for key, val in belief_metrics(mdp, belief, true_map).items():
+            metrics[key].append(val)
+
+    record()
+
     path = [tuple(int(x) for x in true_pos)]
     actions, obs_labels, step_costs = [], [], []
     disc_cost = 0.0
@@ -308,6 +378,7 @@ def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
         y = ss.sample_observation(true_map, true_pos, env_rng)
         obs_labels.append(y)
         belief = mdp.filter.F(belief, y, u)
+        record()
 
     _, map_hat, H = belief_summary(mdp, belief)
     num_cells = config.n * config.n
@@ -325,6 +396,7 @@ def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
         "num_cells": num_cells,
         "mine_exposure": mine_exposure,
         "final_entropy": H,
+        "metrics": metrics,
     }
 
 
@@ -665,6 +737,186 @@ def _plot_sweep(rows, out_dir, n, num_objects):
 
 
 # ============================================================
+# (4) map-belief convergence experiment
+# ============================================================
+
+def run_convergence(config, mdp=None, policies=("optimal", "greedy", "random"),
+                    num_episodes=30, horizon=40, seed=0, out_dir=RESULTS_DIR,
+                    plot=True, verbose=True, cache=True, checkpoint_seconds=60):
+    """Track how fast the map belief concentrates on the true map.
+
+    Rolls out each policy on identical environments (shared env seeds) and
+    records, at every step, pi_t^map(M*), the expected Hamming error,
+    H_fact(pi_t), and H_pos(pi_t). Also reports the sensor KL divergences,
+    which are the theoretical per-observation decay rates of the posterior
+    odds of a wrong label, and the empirical decay slope of
+    ln E[1 - pi_t^map(M*)].
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    if mdp is None:
+        mdp = build_and_solve(config, verbose=verbose, cache=cache,
+                              ckpt_dir=os.path.join(out_dir, "checkpoints"),
+                              checkpoint_seconds=checkpoint_seconds)
+
+    T = horizon + 1
+    keys = ("p_true_map", "hamming", "H_fact", "H_pos")
+    curves = {}
+    for name in policies:
+        pol = POLICIES[name]
+        data = {k: np.zeros((num_episodes, T)) for k in keys}
+        for e in range(num_episodes):
+            env_rng = np.random.default_rng(seed + e)
+            policy_rng = np.random.default_rng(seed + e + 1_000_000)
+            res = simulate(mdp, config, pol, horizon, env_rng, policy_rng)
+            for k in keys:
+                data[k][e] = res["metrics"][k]
+        curves[name] = data
+        if verbose:
+            print(f"  {name}: final pi^map(M*) = "
+                  f"{data['p_true_map'][:, -1].mean():.4f}, "
+                  f"final Hamming = {data['hamming'][:, -1].mean():.4f}")
+
+    # theoretical per-observation rates from the confusion model
+    kls = confusion_kls(mdp.ss)
+    finite = [x["kl"] for x in kls if np.isfinite(x["kl"])]
+    kl_min = min(finite) if finite else float("nan")
+
+    # empirical decay slope of ln E[1 - pi_t^map(M*)]
+    slopes = {}
+    ts = np.arange(T)
+    for name in policies:
+        err = np.clip(1.0 - curves[name]["p_true_map"].mean(axis=0), 1e-16, None)
+        mask = (ts >= 1) & (err > 1e-8)
+        slopes[name] = (float(np.polyfit(ts[mask], np.log(err[mask]), 1)[0])
+                        if mask.sum() >= 2 else float("nan"))
+
+    if verbose:
+        print("\n=== convergence rates (nats per step) ===")
+        print(f"  slowest informative sensor KL (min over pairs/distances): "
+              f"{kl_min:.4f}")
+        for x in kls:
+            print(f"    dist={x['distance']:.2f}  "
+                  f"{x['true_label']}->{x['wrong_label']}: KL={x['kl']:.4f}")
+        for name in policies:
+            print(f"  fitted slope of ln E[1 - pi^map(M*)], {name}: "
+                  f"{slopes[name]:+.4f}")
+
+    # persist: long-format CSV + JSON with everything
+    rows = []
+    for name in policies:
+        for t in range(T):
+            row = {"policy": name, "t": t}
+            for k in keys:
+                row[f"{k}_mean"] = float(curves[name][k][:, t].mean())
+                row[f"{k}_std"] = float(curves[name][k][:, t].std())
+            rows.append(row)
+    fields = ["policy", "t"] + [f"{k}_{s}" for k in keys for s in ("mean", "std")]
+    _write_csv(rows, fields, os.path.join(out_dir, "convergence.csv"))
+    _write_json({
+        "config": {"n": config.n, "detection_radius": config.detection_radius,
+                   "num_objects": config.num_objects, "N_res": config.N_res,
+                   "epsilon": config.epsilon, "q_mine": config.q_mine,
+                   "lambda_exp": config.lambda_exp, "beta": config.beta,
+                   "num_episodes": num_episodes, "horizon": horizon,
+                   "seed": seed},
+        "sensor_kls": kls, "kl_min": kl_min, "fitted_slopes": slopes,
+        "curves": {name: {k: curves[name][k].mean(axis=0)
+                          for k in keys} for name in policies},
+    }, os.path.join(out_dir, "convergence.json"))
+
+    if plot:
+        _plot_convergence(curves, kl_min, num_episodes, out_dir)
+    return curves, kls, slopes
+
+
+def _plot_convergence(curves, kl_min, num_episodes, out_dir):
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print("  (matplotlib not available; skipping plots)")
+        return
+
+    colors = {"optimal": "C0", "greedy": "C1", "random": "C2"}
+
+    def _band(ax, ts, series, color, label, logy=False):
+        mean = series.mean(axis=0)
+        se = series.std(axis=0) / np.sqrt(num_episodes)
+        lo = np.maximum(mean - se, 1e-16) if logy else mean - se
+        ax.plot(ts, mean, color=color, label=label)
+        ax.fill_between(ts, lo, mean + se, color=color, alpha=0.2)
+
+    # figure 1: belief mass on the true map + expected Hamming error
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    for name, data in curves.items():
+        ts = np.arange(data["p_true_map"].shape[1])
+        c = colors.get(name)
+        _band(axes[0], ts, data["p_true_map"], c, name)
+        _band(axes[1], ts, data["hamming"], c, name, logy=True)
+
+    axes[0].set_xlabel("$t$")
+    axes[0].set_ylabel(r"$\pi_t^{\mathrm{map}}(M^*)$")
+    axes[0].set_title("belief mass on the true map")
+    axes[0].legend()
+    axes[1].set_yscale("log")
+    axes[1].set_xlabel("$t$")
+    axes[1].set_ylabel(r"$\mathbb{E}[d_M(M, M^*)]$")
+    axes[1].set_title("expected Hamming error")
+    axes[1].legend()
+    fig.tight_layout()
+    path = os.path.join(out_dir, "convergence.png")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    print(f"  wrote {path}")
+
+    # figure 2: decay rate of the residual error vs the theoretical KL slope
+    fig, ax = plt.subplots(figsize=(6.5, 4.4))
+    anchor = None
+    for name, data in curves.items():
+        ts = np.arange(data["p_true_map"].shape[1])
+        err = np.clip(1.0 - data["p_true_map"].mean(axis=0), 1e-16, None)
+        ax.plot(ts, np.log(err), color=colors.get(name), label=name)
+        if name == "optimal":
+            anchor = np.log(err[1])
+    if anchor is not None and np.isfinite(kl_min):
+        ts = np.arange(curves["optimal"]["p_true_map"].shape[1])
+        ax.plot(ts, anchor - kl_min * (ts - 1), "k--", alpha=0.7,
+                label=rf"slope $-\mathrm{{KL}}_{{\min}} = {-kl_min:.3f}$")
+    ax.set_xlabel("$t$")
+    ax.set_ylabel(r"$\ln \mathbb{E}[1 - \pi_t^{\mathrm{map}}(M^*)]$")
+    ax.set_title("map-belief convergence rate")
+    ax.legend()
+    fig.tight_layout()
+    path = os.path.join(out_dir, "convergence_rate.png")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    print(f"  wrote {path}")
+
+    # figure 3: factorized entropy and position entropy vs time
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    for name, data in curves.items():
+        ts = np.arange(data["H_fact"].shape[1])
+        c = colors.get(name)
+        _band(axes[0], ts, data["H_fact"], c, name)
+        _band(axes[1], ts, data["H_pos"], c, name)
+
+    axes[0].set_xlabel("$t$")
+    axes[0].set_ylabel(r"$H_{\mathrm{fact}}(\pi_t)$")
+    axes[0].set_title("factorized entropy")
+    axes[0].legend()
+    axes[1].set_xlabel("$t$")
+    axes[1].set_ylabel(r"$H(\pi_t^{\mathrm{pos}})$")
+    axes[1].set_title("position entropy")
+    axes[1].legend()
+    fig.tight_layout()
+    path = os.path.join(out_dir, "convergence_entropy.png")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    print(f"  wrote {path}")
+
+
+# ============================================================
 # CLI
 # ============================================================
 
@@ -708,15 +960,32 @@ def main(argv=None):
     pw.add_argument("--out-dir", type=str, default=RESULTS_DIR)
     _add_checkpoint_args(pw)
 
-    pa = sub.add_parser("all", help="solve + eval + sweep (default)")
+    pc = sub.add_parser("convergence", help="map-belief convergence experiment")
+    pc.add_argument("--n", type=int, default=2)
+    pc.add_argument("--detection-radius", type=int, default=1)
+    pc.add_argument("--num-objects", type=int, default=2)
+    pc.add_argument("--n-res", type=int, default=3)
+    pc.add_argument("--episodes", type=int, default=30)
+    pc.add_argument("--horizon", type=int, default=40)
+    pc.add_argument("--epsilon", type=float, default=None,
+                    help="sensor noise override (default: config value)")
+    pc.add_argument("--seed", type=int, default=0)
+    pc.add_argument("--out-dir", type=str, default=RESULTS_DIR)
+    _add_checkpoint_args(pc)
+
+    pa = sub.add_parser("all", help="solve + eval + sweep + convergence (default)")
     _add_common(pa)
     pa.add_argument("--episodes", type=int, default=50)
     pa.add_argument("--n-values", type=int, nargs="+", default=[1, 2, 3])
+    pa.add_argument("--conv-horizon", type=int, default=40,
+                    help="horizon for the convergence experiment (default: 40)")
+    pa.add_argument("--conv-episodes", type=int, default=None,
+                    help="episodes for convergence (default: max(10, episodes//2))")
 
     # default to the "all" subcommand when none is given (also for flags-only)
     if argv is None:
         argv = sys.argv[1:]
-    commands = {"solve", "eval", "sweep", "all"}
+    commands = {"solve", "eval", "sweep", "convergence", "all"}
     if not argv or argv[0] not in commands:
         argv = ["all"] + list(argv)
 
@@ -745,6 +1014,16 @@ def main(argv=None):
                   seed=args.seed, out_dir=args.out_dir,
                   cache=cache, checkpoint_seconds=ckpt_s)
 
+    elif command == "convergence":
+        kwargs = dict(n=args.n, detection_radius=args.detection_radius,
+                      num_objects=args.num_objects, N_res=args.n_res)
+        if args.epsilon is not None:
+            kwargs["epsilon"] = args.epsilon
+        cfg = POMDPConfig(**kwargs)
+        run_convergence(cfg, num_episodes=args.episodes, horizon=args.horizon,
+                        seed=args.seed, out_dir=args.out_dir,
+                        cache=cache, checkpoint_seconds=ckpt_s)
+
     elif command == "all":
         cfg = POMDPConfig(n=args.n, detection_radius=args.detection_radius,
                           num_objects=args.num_objects, N_res=args.n_res)
@@ -759,6 +1038,12 @@ def main(argv=None):
                   num_episodes=max(10, args.episodes // 2), horizon=args.horizon,
                   seed=args.seed, out_dir=args.out_dir,
                   cache=cache, checkpoint_seconds=ckpt_s)
+        conv_eps = (args.conv_episodes if args.conv_episodes is not None
+                    else max(10, args.episodes // 2))
+        run_convergence(cfg, mdp=mdp, num_episodes=conv_eps,
+                        horizon=args.conv_horizon, seed=args.seed,
+                        out_dir=args.out_dir, cache=cache,
+                        checkpoint_seconds=ckpt_s)
 
 
 if __name__ == "__main__":

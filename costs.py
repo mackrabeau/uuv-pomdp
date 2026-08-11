@@ -74,6 +74,12 @@ class CostModel:
         B = np.asarray(pi).reshape(1, ss.num_maps, ss.num_positions)
         return float(self.H_fact_batch(B)[0])
 
+    def H_pos(self, pi):
+        """H(pi^pos): Shannon entropy of the position marginal only."""
+        ss = self.ss
+        pos_marg = np.asarray(pi).reshape(ss.num_maps, ss.num_positions).sum(axis=0)
+        return float(-self._xlogx(pos_marg).sum())
+
     # ==== exploration cost (expected one-step info gain) ====
 
     def c_exp(self, pi, u):
