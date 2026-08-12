@@ -34,7 +34,7 @@ class POMDPConfig:
 
     # ==== solver ====
     use_pbvi: bool = False
-    pbvi_num_beliefs: int = 250
+    pbvi_num_beliefs: int = 500
     pbvi_max_iter: int = 100
     pbvi_tol: float = 1e-4
     pbvi_seed: int = 0
