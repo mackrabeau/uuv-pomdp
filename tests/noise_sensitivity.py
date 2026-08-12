@@ -23,7 +23,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from tests.common import (
-    POLICIES, RESULTS_DIR, WANDB_PROJECT,
+    POLICIES, RESULTS_DIR, WANDB_PROJECT, config_dict,
     flatten_summaries, log_noise_cell, run_single, wandb_init,
     write_csv, write_json,
 )
@@ -56,18 +56,24 @@ def run_noise_sweep(
 ):
     solver_label = "pbvi" if use_pbvi else "vi"
     exp_label = "rao" if use_rao else "shannon"
+    base_cfg = POMDPConfig(
+        n=n, detection_radius=detection_radius,
+        num_objects=num_objects, N_res=N_res,
+        use_pbvi=use_pbvi, use_rao=use_rao,
+    )
     run = wandb_init(
         project=project,
         name=f"noise-sensitivity-{solver_label}-{exp_label}-n{n}",
         config={
-            "n": n, "detection_radius": detection_radius,
-            "num_objects": num_objects, "N_res": N_res,
-            "epsilons": list(epsilons), "slip_probs": list(slip_probs),
+            **config_dict(base_cfg),
+            "epsilons": list(epsilons),
+            "slip_probs": list(slip_probs),
             "betas": list(betas),
-            "use_pbvi": use_pbvi, "use_rao": use_rao,
             "policies": list(policies),
-            "num_episodes": num_episodes, "horizon": horizon,
-            "seed": seed, "phase": 3,
+            "num_episodes": num_episodes,
+            "horizon": horizon,
+            "seed": seed,
+            "phase": 3,
         },
         mode=wandb_mode,
     )
