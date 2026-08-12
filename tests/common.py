@@ -1,11 +1,17 @@
-"""Shared helpers for Phase 1–3 experiment scripts."""
+"""Shared helpers for experiment scripts.
+
+Core entry points:
+  run_single(cfg)      — solve one config, paired policy trials, summarize
+  compare_solvers(cfg) — Exact VI vs PBVI on one config (Phase 1)
+"""
 
 from __future__ import annotations
 
 import os
 import sys
-from dataclasses import asdict
-from typing import Dict, List, Optional, Sequence, Tuple
+import time
+from dataclasses import asdict, dataclass, replace
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -15,45 +21,47 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from config import POMDPConfig
-from belief_mdp import ExactVI
-from solve_pbvi import PerseusPBVI
 import solve
 
 WANDB_PROJECT = "uuv-pomdp"
 RESULTS_DIR = os.path.join(_ROOT, "results")
 
-PHASE2_POLICIES = ("random", "greedy", "shannon", "rao")
+# optimal (solved) + myopic stage-cost greedy + random walk
+POLICIES = ("optimal", "greedy", "random")
+
+
+@dataclass
+class SingleResult:
+    """Output of run_single: one solved config + paired policy evaluation."""
+    config: POMDPConfig
+    solver: Any
+    trials: Dict[str, List[dict]]
+    summaries: Dict[str, dict]
+    curves: Dict[str, Dict[str, Tuple[np.ndarray, np.ndarray]]]
 
 
 def config_dict(cfg: POMDPConfig) -> dict:
     d = asdict(cfg)
-    # numpy arrays are not wandb-friendly
     if "actions" in d:
         d["actions"] = [tuple(map(int, a)) for a in np.asarray(d["actions"])]
     return d
 
 
-def make_solver(kind: str, config: POMDPConfig, *, verbose=True,
-                cache=True, ckpt_dir=None, num_beliefs=250, max_iter=100,
-                tol=1e-4, seed=0, checkpoint_seconds=60):
-    """Build and solve with ExactVI or PerseusPBVI (same .solve() / .action_for API)."""
-    kind = kind.lower()
-    if kind in ("vi", "exact", "exactvi"):
-        if cache:
-            return solve.build_and_solve(
-                config, verbose=verbose, cache=True,
-                ckpt_dir=ckpt_dir or os.path.join(RESULTS_DIR, "checkpoints"),
-                checkpoint_seconds=checkpoint_seconds,
-            )
-        solver = ExactVI(config)
-        solver.solve(verbose=verbose)
-        return solver
-    if kind in ("pbvi", "perseus"):
-        solver = PerseusPBVI(config)
-        solver.solve(num_beliefs=num_beliefs, max_iter=max_iter, tol=tol,
-                     seed=seed, verbose=verbose)
-        return solver
-    raise ValueError(f"unknown solver kind: {kind!r} (use 'vi' or 'pbvi')")
+def write_json(obj, path: str) -> None:
+    solve._write_json(obj, path)
+
+
+def write_csv(rows, fields, path: str) -> None:
+    solve._write_csv(rows, fields, path)
+
+
+def make_solver(config: POMDPConfig, *, verbose=True, checkpoint=True,
+                checkpoint_every=50):
+    """Solve with ExactVI or PerseusPBVI according to config.use_pbvi."""
+    return solve.build_and_solve(
+        config, verbose=verbose, checkpoint=checkpoint,
+        checkpoint_every=checkpoint_every,
+    )
 
 
 def initial_value(solver, config: POMDPConfig, p0=None) -> float:
@@ -63,7 +71,7 @@ def initial_value(solver, config: POMDPConfig, p0=None) -> float:
 def run_paired_trials(
     solver,
     config: POMDPConfig,
-    policies: Sequence[str] = PHASE2_POLICIES,
+    policies: Sequence[str] = POLICIES,
     num_episodes: int = 30,
     horizon: int = 20,
     seed: int = 0,
@@ -71,7 +79,7 @@ def run_paired_trials(
 ) -> Dict[str, List[dict]]:
     """Common-random-number paired rollouts across policies.
 
-    Same env seed per episode index for every policy (Gusija-style CRN).
+    Same env seed per episode index for every policy (CRN).
     Returns dict policy -> list of per-episode result dicts.
     """
     out: Dict[str, List[dict]] = {name: [] for name in policies}
@@ -98,7 +106,7 @@ def summarize_trials(trials: Dict[str, List[dict]]) -> Dict[str, dict]:
         term_hamming = np.array([r["metrics"]["hamming"][-1] for r in runs])
         term_msee_pos = np.array([r["metrics"]["msee_pos"][-1] for r in runs])
         summaries[name] = {
-            "n": len(runs),
+            "num_runs": len(runs),
             "cost_mean": float(costs.mean()),
             "cost_std": float(costs.std()),
             "cost_cvar25": float(_cvar(costs, 0.25)),
@@ -129,23 +137,245 @@ def trajectory_means(
     return curves
 
 
-def cumulative_violations(
-    trials: Dict[str, List[dict]], horizon: int,
-) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
-    """Mean ± stderr cumulative mine-exposure count vs t (0..horizon).
+def run_single(
+    config: POMDPConfig,
+    *,
+    policies: Sequence[str] = POLICIES,
+    num_episodes: int = 30,
+    horizon: int = 20,
+    seed: int = 0,
+    checkpoint: bool = True,
+    verbose: bool = True,
+    out_dir: Optional[str] = None,
+    write_disk: bool = False,
+    plot: bool = False,
+) -> SingleResult:
+    """Solve one config, run paired policy trials, return summaries/curves.
 
-    Exposure is counted per step in simulate; we reconstruct a step indicator
-    approx by distributing total exposure uniformly is wrong — instead we only
-    have the episode total. Prefer logging totals; this helper returns a flat
-    cumulative from totals for summary plots when per-step exposure isn't stored.
+    Callers own wandb_init / run.finish. Use log_single_result to push
+    a full Phase-2-style payload, or flatten_summaries for sweep rows.
     """
-    # Per-step exposure isn't stored; expose terminal totals as a length-1 series
-    # and let callers log scalars. Kept for API stability.
-    out = {}
-    for name, runs in trials.items():
-        totals = np.array([r["mine_exposure"] for r in runs], dtype=float)
-        out[name] = (np.array([totals.mean()]), np.array([totals.std() / max(np.sqrt(len(runs)), 1.0)]))
-    return out
+    if verbose:
+        solver_label = "pbvi" if config.use_pbvi else "vi"
+        exp_label = "rao" if config.use_rao else "shannon"
+        print(f"  solve  solver={solver_label}  exp={exp_label}  "
+              f"n={config.n}  eps={config.epsilon}  zeta={config.slip_prob}")
+
+    solver = make_solver(config, verbose=verbose, checkpoint=checkpoint)
+    trials = run_paired_trials(
+        solver, config, policies=policies, num_episodes=num_episodes,
+        horizon=horizon, seed=seed, verbose=verbose,
+    )
+    summaries = summarize_trials(trials)
+    curves = trajectory_means(trials)
+    result = SingleResult(
+        config=config, solver=solver, trials=trials,
+        summaries=summaries, curves=curves,
+    )
+
+    if out_dir is not None:
+        os.makedirs(out_dir, exist_ok=True)
+        if plot:
+            solve.plot_msee_trajectories(trials, out_dir)
+        if write_disk:
+            record = {
+                "config": config_dict(config),
+                "summaries": summaries,
+                "curves": {
+                    name: {k: {"mean": mean.tolist(), "se": se.tolist()}
+                           for k, (mean, se) in cur.items()}
+                    for name, cur in curves.items()
+                },
+            }
+            write_json(record, os.path.join(out_dir, "single_result.json"))
+
+    return result
+
+
+def flatten_summaries(
+    summaries: Dict[str, dict],
+    **extra,
+) -> List[dict]:
+    """One flat row per policy; `extra` fields (e.g. epsilon) prepended."""
+    rows = []
+    for name, s in summaries.items():
+        rows.append({**extra, "policy": name, **s})
+    return rows
+
+
+def define_trajectory_metrics() -> None:
+    """Bind MSEE time series to custom x-axis `t` (call once per wandb run)."""
+    import wandb
+    wandb.define_metric("t")
+    wandb.define_metric("msee_map/*", step_metric="t")
+    wandb.define_metric("msee_map_se/*", step_metric="t")
+    wandb.define_metric("msee_pos/*", step_metric="t")
+    wandb.define_metric("msee_pos_se/*", step_metric="t")
+
+
+def log_single_result(
+    result: SingleResult,
+    *,
+    policies: Optional[Sequence[str]] = None,
+    horizon: Optional[int] = None,
+    out_dir: Optional[str] = None,
+    include_trajectories: bool = True,
+    include_episodes: bool = True,
+    include_plot: bool = True,
+) -> None:
+    """Log a full Phase-2-style wandb payload for one SingleResult."""
+    import wandb
+
+    summaries = result.summaries
+    trials = result.trials
+    curves = result.curves
+    if policies is None:
+        policies = tuple(summaries.keys())
+
+    for name, s in summaries.items():
+        wandb.log({f"summary/{name}/{k}": v for k, v in s.items()})
+
+    summary_table = wandb.Table(
+        columns=["policy"] + list(next(iter(summaries.values())).keys())
+    )
+    for name, s in summaries.items():
+        summary_table.add_data(name, *[s[k] for k in s.keys()])
+    wandb.log({"policy_summary": summary_table})
+
+    if include_trajectories and horizon is not None:
+        T = horizon + 1
+        for t in range(T):
+            payload = {"t": t}
+            for name in policies:
+                mean_h, se_h = curves[name]["hamming"]
+                mean_p, se_p = curves[name]["msee_pos"]
+                payload[f"msee_map/{name}"] = float(mean_h[t])
+                payload[f"msee_map_se/{name}"] = float(se_h[t])
+                payload[f"msee_pos/{name}"] = float(mean_p[t])
+                payload[f"msee_pos_se/{name}"] = float(se_p[t])
+            wandb.log(payload)
+
+    if include_episodes:
+        ep_table = wandb.Table(columns=[
+            "policy", "episode", "discounted_cost", "cost_exp", "cost_safe",
+            "mine_exposure", "terminal_msee_map", "terminal_msee_pos",
+        ])
+        for name, runs in trials.items():
+            for e, r in enumerate(runs):
+                ep_table.add_data(
+                    name, e, r["discounted_cost"], r["discounted_cost_exp"],
+                    r["discounted_cost_safe"], r["mine_exposure"],
+                    r["metrics"]["hamming"][-1], r["metrics"]["msee_pos"][-1],
+                )
+        wandb.log({"episodes": ep_table})
+
+    if include_plot and out_dir is not None:
+        fig_path = solve.plot_msee_trajectories(trials, out_dir)
+        if fig_path is not None:
+            wandb.log({"msee_trajectories": wandb.Image(fig_path)})
+
+
+def log_noise_cell(
+    result: SingleResult,
+    *,
+    epsilon: float,
+    slip_prob: float,
+    beta: float,
+    step: int,
+) -> int:
+    """Log one (ε, ζ, β) cell: one wandb step per policy. Returns next step."""
+    import wandb
+    for name, s in result.summaries.items():
+        wandb.log({
+            "epsilon": float(epsilon),
+            "slip_prob": float(slip_prob),
+            "beta": float(beta),
+            "policy": name,
+            **{f"{name}/{k}": v for k, v in s.items()
+               if isinstance(v, (int, float))},
+            "terminal_msee_map": s["terminal_msee_map_mean"],
+            "cost_mean": s["cost_mean"],
+            "cost_cvar25": s["cost_cvar25"],
+            "violations_mean": s["violations_mean"],
+        }, step=step)
+        step += 1
+    return step
+
+
+def compare_solvers(
+    config: POMDPConfig,
+    *,
+    num_episodes: int = 20,
+    horizon: int = 5,
+    seed: int = 0,
+    checkpoint: bool = True,
+    verbose: bool = True,
+) -> dict:
+    """Exact VI vs Perseus PBVI on one config. Returns a flat metrics row."""
+    # ---- Exact VI ----
+    t0 = time.time()
+    vi = make_solver(replace(config, use_pbvi=False),
+                     verbose=verbose, checkpoint=checkpoint)
+    vi_time = time.time() - t0
+    if vi.solve_time is None:
+        vi.solve_time = vi_time
+    V0_vi = initial_value(vi, config)
+    b2 = float(vi.lattice.covering_radius())
+
+    # ---- Perseus PBVI ----
+    t0 = time.time()
+    pbvi = make_solver(replace(config, use_pbvi=True),
+                       verbose=verbose, checkpoint=checkpoint)
+    pbvi_time = time.time() - t0
+    if pbvi.solve_time is None:
+        pbvi.solve_time = pbvi_time
+    V0_pbvi = initial_value(pbvi, config)
+
+    # value / policy agreement on PBVI belief set
+    v_exact_B = np.empty(len(pbvi.B))
+    a_exact_B = np.empty(len(pbvi.B), dtype=int)
+    for i, b in enumerate(pbvi.B):
+        qi = vi.index[vi._key(vi.lattice.quantize(b))]
+        v_exact_B[i] = vi.V[qi]
+        a_exact_B[i] = vi.policy[qi]
+    abs_diff = np.abs(v_exact_B - pbvi.V)
+    policy_agree = float(np.mean(a_exact_B == pbvi.policy))
+
+    def _sim_mean(owner):
+        costs = []
+        for e in range(num_episodes):
+            env_rng = np.random.default_rng(seed + e)
+            pol_rng = np.random.default_rng(seed + e + 1_000_000)
+            res = solve.simulate(owner, config, solve.policy_optimal, horizon,
+                                 env_rng, pol_rng)
+            costs.append(res["discounted_cost"])
+        return float(np.mean(costs)), float(np.std(costs))
+
+    J_vi, J_vi_std = _sim_mean(vi)
+    J_pbvi, J_pbvi_std = _sim_mean(pbvi)
+    gap = abs(V0_vi - V0_pbvi)
+
+    return {
+        "N_res": config.N_res,
+        "m": vi.ss.m,
+        "num_lattice_points": len(vi.points),
+        "num_beliefs": int(pbvi.B.shape[0]),
+        "covering_radius_b2": b2,
+        "V0_vi": V0_vi,
+        "V0_pbvi": V0_pbvi,
+        "abs_V0_gap": gap,
+        "vi_time_s": float(vi.solve_time),
+        "pbvi_time_s": float(pbvi.solve_time),
+        "value_gap_mean_B": float(abs_diff.mean()),
+        "value_gap_max_B": float(abs_diff.max()),
+        "policy_agreement_B": policy_agree,
+        "J_vi_mean": J_vi,
+        "J_vi_std": J_vi_std,
+        "J_pbvi_mean": J_pbvi,
+        "J_pbvi_std": J_pbvi_std,
+        "vi_iterations": vi.iterations,
+        "pbvi_iterations": pbvi.iterations,
+    }
 
 
 def _cvar(samples: np.ndarray, alpha: float = 0.25) -> float:

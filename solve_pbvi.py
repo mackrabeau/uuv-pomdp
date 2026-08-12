@@ -1,4 +1,4 @@
-"""solve_pbvi.py -- Perseus randomized point-based value iteration for the UUV POMDP.
+"""solve_pbvi.py -- Perseus randomized point-based value iteration.
 
 Implements the randomized PBVI scheme of
 
@@ -8,33 +8,19 @@ Implements the randomized PBVI scheme of
 Peer of ExactVI / FiniteBeliefMDP in belief_mdp.py: both expose
     Solver(config).solve(...) -> .V / .policy / .action_for / .value
 
-Phase 1 (Exact VI vs PBVI validation with wandb) lives in
-    python -m tests.solver_validation
-
-CLI retained for quick local checks:
-    python solve_pbvi.py compare   # exact VI vs Perseus (default, small n)
-    python solve_pbvi.py pbvi      # Perseus only + one rollout
-    python solve_pbvi.py scale     # Perseus on larger grids (exact VI skipped)
+Prefer solve.build_and_solve(config) with config.use_pbvi=True.
+Phase 1 (Exact VI vs PBVI) lives in tests.solver_validation.
 """
 
-import argparse
-import os
-import sys
 import time
 
 import numpy as np
 
-from config import POMDPConfig
 from state_space import StateSpace
 from filter_exact import NonlinearFilter
 from costs import CostModel
+import solve
 
-import solve  # reuse make_prior, simulate, build_and_solve, visualize helpers
-
-
-# ============================================================
-# Perseus PBVI solver (nonlinear point-based)
-# ============================================================
 
 class PerseusPBVI:
     """Perseus randomized point-based VI on the (rho-)POMDP.
@@ -125,7 +111,6 @@ class PerseusPBVI:
     @staticmethod
     def _nn_indices(points, B):
         """NN index into B for every row of points, via ||x-y||^2 expansion."""
-        # (n,1) + (1,nB) - 2 (n,nB)  -- avoids a (n, nB, m) temporary
         p_norm = np.einsum("ij,ij->i", points, points)[:, None]
         b_norm = np.einsum("ij,ij->i", B, B)[None, :]
         d2 = p_norm + b_norm - 2.0 * (points @ B.T)
@@ -138,14 +123,7 @@ class PerseusPBVI:
     # ---- cached transitions on B + Bellman backup ----
 
     def _build_cache(self, verbose=True):
-        """Precompute stage costs and NN-projected successors for every (b,u).
-
-        For each belief b in B and action u we store:
-            C[i,a]              = c(B[i], u_a)
-            succ_idx[i][a]     = array of NN indices into B for each next belief
-            succ_prob[i][a]    = corresponding G(y|b,u) probabilities
-        so each backup is a cheap weighted sum over cached indices.
-        """
+        """Precompute stage costs and NN-projected successors for every (b,u)."""
         nB = len(self.B)
         nA = len(self.actions)
         t0 = time.time()
@@ -159,9 +137,7 @@ class PerseusPBVI:
                 probs, nexts = self._successors(self.B[i], u)
                 if len(probs) == 0:
                     continue
-                # NN projection of every successor onto B
                 idx = self._nn_indices(nexts, self.B)
-                # aggregate probability mass that lands on the same NN
                 agg = {}
                 for k, j in enumerate(idx):
                     j = int(j)
@@ -203,21 +179,22 @@ class PerseusPBVI:
 
     # ---- Perseus value iteration ----
 
-    def solve(self, B=None, num_beliefs=250, max_iter=100, tol=1e-4, seed=0,
-              verbose=True):
+    def solve(self, B=None, num_beliefs=None, max_iter=None, tol=None,
+              seed=None, verbose=True):
         """Perseus randomized point-based backups until max |Delta V| < tol.
 
-        Each backup stage (Spaan & Vlassis Fig. 3, cost-minimisation form):
-            B~ <- B
-            while B~ nonempty:
-                sample b uniformly from B~
-                compute backup(b) under the *current-stage* V_n
-                if backup improves b: record it in V_{n+1}
-                B~ <- {b' in B~ : V_{n+1}(b') > V_n(b')}
-        Without alpha-vectors a backup only updates its own point, so the
-        inner loop visits every point once per stage (random order). The
-        belief-set sampling and staged improvement are as in Perseus.
+        Defaults come from config.pbvi_* when arguments are omitted.
         """
+        cfg = self.config
+        if num_beliefs is None:
+            num_beliefs = cfg.pbvi_num_beliefs
+        if max_iter is None:
+            max_iter = cfg.pbvi_max_iter
+        if tol is None:
+            tol = cfg.pbvi_tol
+        if seed is None:
+            seed = cfg.pbvi_seed
+
         t0 = time.time()
         if B is None:
             B = self.collect_beliefs(num_beliefs=num_beliefs, seed=seed,
@@ -228,8 +205,7 @@ class PerseusPBVI:
 
         self._build_cache(verbose=verbose)
 
-        # global upper bound init (required for monotone cost-minimisation
-        # Perseus: every V_i must start >= V*(b_i), else "improve-only" stalls)
+        # global upper bound init (required for monotone cost-minimisation)
         V = np.full(nB, float(self.C.max()) / (1.0 - self.beta))
         policy = self.C.argmin(axis=1).astype(int)
 
@@ -241,7 +217,6 @@ class PerseusPBVI:
             V_new = np.full(nB, np.inf)
             policy_new = policy.copy()
 
-            # backups use V_n (Jacobi-style within a stage), matching Perseus
             while todo:
                 b_idx = int(rng.choice(list(todo)))
                 v_b, a_b = self._backup_point(b_idx, V)
@@ -250,7 +225,6 @@ class PerseusPBVI:
                     V_new[b_idx] = v_b
                     policy_new[b_idx] = a_b
                 else:
-                    # should not happen with a true upper-bound init; keep old
                     V_new[b_idx] = V[b_idx]
                     policy_new[b_idx] = policy[b_idx]
 
@@ -288,7 +262,6 @@ class PerseusPBVI:
 
     def action_for(self, pi):
         """Greedy one-step lookahead at an arbitrary belief."""
-        # fast path: if pi is (nearly) a stored belief, use the cached policy
         j = self._nn_index(pi)
         if np.linalg.norm(self.B[j] - np.asarray(pi).reshape(-1)) < 1e-9:
             return self.actions[self.policy[j]]
@@ -308,302 +281,3 @@ class PerseusPBVI:
             else:
                 out[i] = int(self._q_values_uncached(pi).argmin())
         return out
-
-
-# ============================================================
-# exact VI vs Perseus comparison
-# ============================================================
-
-def run_compare(config, num_beliefs=250, max_iter=100, tol=1e-4,
-                num_episodes=30, horizon=5, seed=0, out_dir=solve.RESULTS_DIR,
-                cache=True, verbose=True):
-    os.makedirs(out_dir, exist_ok=True)
-
-    # ---- exact belief-MDP value iteration ----
-    if verbose:
-        print("=" * 60)
-        print(f" EXACT belief-MDP value iteration "
-              f"(n={config.n}, L={config.num_objects}, N_res={config.N_res})")
-        print("=" * 60)
-    t0 = time.time()
-    mdp = solve.build_and_solve(config, verbose=verbose, cache=cache,
-                                ckpt_dir=os.path.join(out_dir, "checkpoints"))
-    exact_time = time.time() - t0
-    V0_exact = solve.value_at_initial_belief(mdp, config)
-
-    # ---- Perseus PBVI ----
-    if verbose:
-        print("\n" + "=" * 60)
-        print(f" PERSEUS point-based value iteration "
-              f"(|B|<={num_beliefs})")
-        print("=" * 60)
-    pbvi = PerseusPBVI(config)
-    pbvi.solve(num_beliefs=num_beliefs, max_iter=max_iter, tol=tol, seed=seed,
-               verbose=verbose)
-
-    q = solve.make_prior(config)
-    p0 = pbvi.ss.all_positions[0]
-    b0 = pbvi.filter.initial_belief(tuple(p0), q)
-    V0_pbvi = pbvi.value(b0)
-
-    # ---- value / policy agreement on the Perseus belief set ----
-    # (comparing over all of Pi_N is misleading: most lattice points are
-    # unreachable and Perseus never saw them)
-    v_pbvi_B = pbvi.V
-    # exact value at the quantized versions of the same beliefs
-    v_exact_B = np.empty(len(pbvi.B))
-    a_exact_B = np.empty(len(pbvi.B), dtype=int)
-    for i, b in enumerate(pbvi.B):
-        qi = mdp.index[mdp._key(mdp.lattice.quantize(b))]
-        v_exact_B[i] = mdp.V[qi]
-        a_exact_B[i] = mdp.policy[qi]
-    abs_diff = np.abs(v_exact_B - v_pbvi_B)
-    a_pbvi_B = pbvi.policy
-    policy_agree = float(np.mean(a_exact_B == a_pbvi_B))
-
-    # ---- simulate both policies on identical environments ----
-    def _sim(owner):
-        costs, accs, exps = [], [], []
-        for e in range(num_episodes):
-            env_rng = np.random.default_rng(seed + e)
-            pol_rng = np.random.default_rng(seed + e + 1_000_000)
-            res = solve.simulate(owner, config, solve.policy_optimal, horizon,
-                                 env_rng, pol_rng, p0=p0)
-            costs.append(res["discounted_cost"])
-            accs.append(res["map_accuracy"])
-            exps.append(res["mine_exposure"])
-        return (float(np.mean(costs)), float(np.std(costs)),
-                float(np.mean(accs)), float(np.mean(exps)))
-
-    exact_sim = _sim(mdp)
-    pbvi_sim = _sim(pbvi)
-
-    if verbose:
-        print("\n" + "=" * 60)
-        print(" COMPARISON: exact VI vs Perseus PBVI")
-        print("=" * 60)
-        print(f"  {'metric':<32}{'exact':>13}{'perseus':>13}")
-        print(f"  {'-' * 58}")
-        print(f"  {'V at initial belief':<32}{V0_exact:>13.5f}{V0_pbvi:>13.5f}")
-        print(f"  {'solve time (s)':<32}{exact_time:>13.2f}{pbvi.solve_time:>13.2f}")
-        print(f"  {'# value carriers':<32}{len(mdp.points):>13}"
-              f"{len(pbvi.B):>13}")
-        print(f"  {'sim discounted cost (mean)':<32}{exact_sim[0]:>13.4f}"
-              f"{pbvi_sim[0]:>13.4f}")
-        print(f"  {'sim map accuracy':<32}{100 * exact_sim[2]:>12.1f}%"
-              f"{100 * pbvi_sim[2]:>12.1f}%")
-        print(f"  {'sim mine exposure':<32}{exact_sim[3]:>13.3f}"
-              f"{pbvi_sim[3]:>13.3f}")
-        print(f"  {'-' * 58}")
-        print(f"  value gap over B (vs Q_N(b)): mean={abs_diff.mean():.4f}  "
-              f"max={abs_diff.max():.4f}")
-        print(f"  policy agreement over B: {100 * policy_agree:.1f}%")
-
-    record = {
-        "config": {"n": config.n, "detection_radius": config.detection_radius,
-                   "num_objects": config.num_objects, "N_res": config.N_res,
-                   "beta": config.beta, "num_beliefs": int(pbvi.B.shape[0]),
-                   "horizon": horizon, "num_episodes": num_episodes},
-        "V0_exact": V0_exact, "V0_pbvi": V0_pbvi,
-        "exact_time_s": exact_time, "pbvi_time_s": pbvi.solve_time,
-        "num_lattice_points": len(mdp.points), "num_beliefs": len(pbvi.B),
-        "value_gap_mean": float(abs_diff.mean()),
-        "value_gap_max": float(abs_diff.max()),
-        "policy_agreement": policy_agree,
-        "exact_sim_cost_mean": exact_sim[0], "exact_sim_cost_std": exact_sim[1],
-        "pbvi_sim_cost_mean": pbvi_sim[0], "pbvi_sim_cost_std": pbvi_sim[1],
-        "exact_sim_map_acc": exact_sim[2], "pbvi_sim_map_acc": pbvi_sim[2],
-        "exact_sim_mine_exp": exact_sim[3], "pbvi_sim_mine_exp": pbvi_sim[3],
-    }
-    solve._write_json(record, os.path.join(out_dir, "pbvi_vs_exact.json"))
-    return mdp, pbvi, record
-
-
-# ============================================================
-# Perseus-only solve (+ optional rollout)
-# ============================================================
-
-def run_pbvi(config, num_beliefs=250, max_iter=100, tol=1e-4,
-             horizon=5, seed=0, out_dir=solve.RESULTS_DIR, verbose=True):
-    """Solve with Perseus, report V(pi_0), and visualise one rollout."""
-    os.makedirs(out_dir, exist_ok=True)
-    m = (config.num_objects ** (config.n * config.n)) * (config.n * config.n)
-    if verbose:
-        print("=" * 60)
-        print(f" PERSEUS  (n={config.n}, L={config.num_objects}, |X|={m})")
-        print("=" * 60)
-
-    pbvi = PerseusPBVI(config)
-    if verbose:
-        print(f"  |X| = m = {pbvi.m}, |A| = {len(pbvi.actions)}, "
-              f"|Y| (cached) = {pbvi.filter.obs_stack().shape[0]}")
-    pbvi.solve(num_beliefs=num_beliefs, max_iter=max_iter, tol=tol,
-               seed=seed, verbose=verbose)
-
-    q = solve.make_prior(config)
-    p0 = pbvi.ss.all_positions[0]
-    b0 = pbvi.filter.initial_belief(tuple(p0), q)
-    V0 = pbvi.value(b0)
-
-    env_rng = np.random.default_rng(seed)
-    pol_rng = np.random.default_rng(seed + 10_000)
-    result = solve.simulate(pbvi, config, solve.policy_optimal, horizon,
-                            env_rng, pol_rng, p0=p0)
-    if verbose:
-        solve.visualize_run(pbvi, config, result, V0)
-
-    record = {
-        "config": {"n": config.n, "detection_radius": config.detection_radius,
-                   "num_objects": config.num_objects, "beta": config.beta,
-                   "num_beliefs": int(pbvi.B.shape[0]), "horizon": horizon,
-                   "seed": seed},
-        "V_pi0": V0,
-        "num_beliefs": len(pbvi.B),
-        "solve_time_s": pbvi.solve_time,
-        "iterations": pbvi.iterations,
-        "discounted_cost": result["discounted_cost"],
-        "map_accuracy": result["map_accuracy"],
-        "mine_exposure": result["mine_exposure"],
-    }
-    solve._write_json(record, os.path.join(out_dir, "pbvi_run.json"))
-    return pbvi, result
-
-
-# ============================================================
-# larger-grid scale run (exact VI infeasible; Perseus only)
-# ============================================================
-
-def run_scale(n_values=(2, 3), detection_radius=1, num_objects=2,
-              num_beliefs=400, max_iter=80, tol=1e-3,
-              num_episodes=20, horizon=8, seed=0,
-              out_dir=solve.RESULTS_DIR, verbose=True):
-    """Sweep grid size n with Perseus (no exact VI -- lattice explodes)."""
-    os.makedirs(out_dir, exist_ok=True)
-    rows = []
-    for n in n_values:
-        cfg = POMDPConfig(n=n, detection_radius=detection_radius,
-                          num_objects=num_objects)
-        m = (num_objects ** (n * n)) * (n * n)
-        if verbose:
-            print("\n" + "=" * 60)
-            print(f" SCALE n={n}: |X| = {m}")
-            print("=" * 60)
-
-        t0 = time.time()
-        pbvi = PerseusPBVI(cfg)
-        nB = num_beliefs if n > 2 else min(num_beliefs, 200)
-        pbvi.solve(num_beliefs=nB, max_iter=max_iter, tol=tol,
-                   seed=seed, verbose=verbose)
-        solve_time = time.time() - t0
-
-        q = solve.make_prior(cfg)
-        p0 = pbvi.ss.all_positions[0]
-        b0 = pbvi.filter.initial_belief(tuple(p0), q)
-        V0 = pbvi.value(b0)
-
-        costs, accs, exps = [], [], []
-        for e in range(num_episodes):
-            env_rng = np.random.default_rng(seed + e)
-            pol_rng = np.random.default_rng(seed + e + 1_000_000)
-            res = solve.simulate(pbvi, cfg, solve.policy_optimal, horizon,
-                                 env_rng, pol_rng, p0=p0)
-            costs.append(res["discounted_cost"])
-            accs.append(res["map_accuracy"])
-            exps.append(res["mine_exposure"])
-
-        row = {
-            "n": n, "m": m, "num_beliefs": int(pbvi.B.shape[0]),
-            "iterations": pbvi.iterations,
-            "solve_time_s": solve_time, "V_pi0": V0,
-            "sim_cost_mean": float(np.mean(costs)),
-            "sim_cost_std": float(np.std(costs)),
-            "sim_map_acc": float(np.mean(accs)),
-            "sim_mine_exp": float(np.mean(exps)),
-        }
-        rows.append(row)
-        if verbose:
-            print(f"  n={n}: |B|={row['num_beliefs']}, "
-                  f"time={solve_time:.1f}s, V0={V0:.4f}, "
-                  f"sim cost={row['sim_cost_mean']:.4f}")
-
-    fields = ["n", "m", "num_beliefs", "iterations",
-              "solve_time_s", "V_pi0", "sim_cost_mean", "sim_cost_std",
-              "sim_map_acc", "sim_mine_exp"]
-    solve._write_csv(rows, fields, os.path.join(out_dir, "pbvi_scale.csv"))
-    solve._write_json(rows, os.path.join(out_dir, "pbvi_scale.json"))
-    return rows
-
-
-# ============================================================
-# CLI
-# ============================================================
-
-def _add_common(p):
-    p.add_argument("--n", type=int, default=2)
-    p.add_argument("--detection-radius", type=int, default=1)
-    p.add_argument("--num-objects", type=int, default=2)
-    p.add_argument("--n-res", type=int, default=3,
-                   help="only used by 'compare' (exact lattice VI)")
-    p.add_argument("--num-beliefs", type=int, default=250)
-    p.add_argument("--max-iter", type=int, default=500)
-    p.add_argument("--tol", type=float, default=1e-4)
-    p.add_argument("--horizon", type=int, default=5)
-    p.add_argument("--episodes", type=int, default=30)
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--out-dir", type=str, default=solve.RESULTS_DIR)
-    p.add_argument("--no-cache", action="store_true")
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description="Perseus PBVI for the UUV POMDP.")
-    sub = parser.add_subparsers(dest="command")
-
-    pc = sub.add_parser("compare", help="exact VI vs Perseus PBVI (default)")
-    _add_common(pc)
-
-    pp = sub.add_parser("pbvi", help="solve with Perseus only + one rollout")
-    _add_common(pp)
-
-    ps = sub.add_parser("scale", help="Perseus on larger grids (skip exact VI)")
-    ps.add_argument("--n-values", type=int, nargs="+", default=[2, 3])
-    ps.add_argument("--detection-radius", type=int, default=1)
-    ps.add_argument("--num-objects", type=int, default=2)
-    ps.add_argument("--num-beliefs", type=int, default=400)
-    ps.add_argument("--max-iter", type=int, default=80)
-    ps.add_argument("--tol", type=float, default=1e-3)
-    ps.add_argument("--horizon", type=int, default=8)
-    ps.add_argument("--episodes", type=int, default=20)
-    ps.add_argument("--seed", type=int, default=0)
-    ps.add_argument("--out-dir", type=str, default=solve.RESULTS_DIR)
-
-    if argv is None:
-        argv = sys.argv[1:]
-    commands = {"compare", "pbvi", "scale"}
-    if not argv or argv[0] not in commands:
-        argv = ["compare"] + list(argv)
-    args = parser.parse_args(argv)
-
-    if args.command == "scale":
-        run_scale(n_values=tuple(args.n_values),
-                  detection_radius=args.detection_radius,
-                  num_objects=args.num_objects,
-                  num_beliefs=args.num_beliefs, max_iter=args.max_iter,
-                  tol=args.tol, num_episodes=args.episodes,
-                  horizon=args.horizon, seed=args.seed, out_dir=args.out_dir)
-        return
-
-    cfg = POMDPConfig(n=args.n, detection_radius=args.detection_radius,
-                      num_objects=args.num_objects, N_res=args.n_res)
-
-    if args.command == "pbvi":
-        run_pbvi(cfg, num_beliefs=args.num_beliefs, max_iter=args.max_iter,
-                 tol=args.tol, horizon=args.horizon, seed=args.seed,
-                 out_dir=args.out_dir)
-    else:
-        run_compare(cfg, num_beliefs=args.num_beliefs, max_iter=args.max_iter,
-                    tol=args.tol, num_episodes=args.episodes, horizon=args.horizon,
-                    seed=args.seed, out_dir=args.out_dir, cache=not args.no_cache)
-
-
-if __name__ == "__main__":
-    main()

@@ -1,29 +1,27 @@
-"""solve.py -- build, solve, simulate, and evaluate the UUV belief-MDP.
+"""solve.py -- build, solve, simulate, and plot the UUV belief-MDP.
 
-Shared runtime helpers (priors, simulation, policies, checkpointed Exact VI).
-Paper experiment phases with wandb logging live under tests/:
+Single entry point:
+    solver = build_and_solve(config)   # ExactVI or PerseusPBVI via config.use_pbvi
 
-    python -m tests.solver_validation     # Phase 1: Exact VI vs PBVI
-    python -m tests.policy_comparison     # Phase 2: random/greedy/shannon/rao
-    python -m tests.noise_sensitivity     # Phase 3: (eps, zeta) sweep
-
-Legacy CLI (local JSON/CSV + matplotlib under results/):
-    solve / eval / sweep / convergence / all
+Paper experiment phases live under tests/:
+    python -m tests.solver_validation
+    python -m tests.policy_comparison
+    python -m tests.noise_sensitivity
 """
 
-import argparse
+from __future__ import annotations
+
 import csv
 import hashlib
 import json
 import os
 import pickle
-import sys
+import tempfile
 import time
 
 import numpy as np
 
-from config import POMDPConfig
-from belief_mdp import FiniteBeliefMDP
+from belief_mdp import ExactVI
 
 
 # human-readable names for the 9 grid actions u = (di, dj)
@@ -35,11 +33,8 @@ ACTION_NAMES = {
     (-1, 1): "up-right", (-1, -1): "up-left",
 }
 
-# label -> single character for the terminal map
 LABEL_CHARS = {0: ".", 1: "M", 2: "O"}
-
 RESULTS_DIR = "results"
-CKPT_DIR = os.path.join(RESULTS_DIR, "checkpoints")
 
 
 # ============================================================
@@ -47,78 +42,151 @@ CKPT_DIR = os.path.join(RESULTS_DIR, "checkpoints")
 # ============================================================
 
 def _cache_key(config):
-    """Filename-safe key identifying a build/solve by its config.
+    """Artifact-name key identifying a build/solve by its config.
 
-    The checkpointed tables (C, eta_n, V) depend on every model parameter, not
-    just the sizes, so the key includes a hash of them -- otherwise changing
-    e.g. lambda_mine would silently reuse a stale build.
+    Includes every parameter that affects C / eta_n / V so flipping e.g.
+    use_rao or lambda_mine cannot silently reuse a stale artifact.
     """
-    params = (config.q_mine, config.q_obj, config.slip_prob, config.epsilon,
-              config.d_min, config.beta, config.lambda_exp,
-              config.lambda_mine, config.lambda_obj)
+    params = (
+        config.q_mine, config.q_obj, config.slip_prob, config.epsilon,
+        config.d_min, config.beta, config.lambda_exp,
+        config.lambda_mine, config.lambda_obj, config.use_rao,
+        config.vi_tol, config.vi_max_iter,
+    )
     tag = hashlib.md5(repr(params).encode()).hexdigest()[:8]
     return (f"n{config.n}_r{config.detection_radius}"
             f"_L{config.num_objects}_N{config.N_res}_{tag}")
 
 
-def _save_build(mdp, path):
-    """Persist the expensive build() output (points, C, eta_n)."""
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        pickle.dump({"points": np.stack(mdp.points), "C": mdp.C,
-                     "eta_n": mdp.eta_n}, f)
-    os.replace(tmp, path)   # atomic: never leave a half-written checkpoint
+def _wandb_run():
+    """Active wandb run, or None if wandb is unused / not initialized."""
+    try:
+        import wandb
+    except ImportError:
+        return None
+    return wandb.run
 
 
-def _load_build(mdp, path):
-    """Restore a cached build into a fresh FiniteBeliefMDP (skips the slow loop)."""
-    with open(path, "rb") as f:
+def _artifact_name(kind: str, key: str) -> str:
+    # wandb artifact names: letters, digits, _, -, .
+    return f"uuv-{kind}-{key}"
+
+
+def _save_build_artifact(mdp, key, verbose=True):
+    """Log Exact-VI build tables (points, C, eta_n) as a wandb artifact."""
+    run = _wandb_run()
+    if run is None:
+        return
+    import wandb
+
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "build.pkl")
+        with open(path, "wb") as f:
+            pickle.dump({"points": np.stack(mdp.points), "C": mdp.C,
+                         "eta_n": mdp.eta_n}, f)
+        art = wandb.Artifact(_artifact_name("build", key), type="build")
+        art.add_file(path, name="build.pkl")
+        run.log_artifact(art, aliases=["latest"])
+    if verbose:
+        print(f"  logged build artifact {_artifact_name('build', key)}:latest")
+
+
+def _load_build_artifact(mdp, key, verbose=True) -> bool:
+    """Restore build tables from wandb; return True on success."""
+    run = _wandb_run()
+    if run is None:
+        return False
+    import wandb
+
+    name = f"{_artifact_name('build', key)}:latest"
+    try:
+        art = run.use_artifact(name)
+        root = art.download()
+    except Exception as exc:  # noqa: BLE001 -- missing artifact is expected
+        if verbose:
+            print(f"  no build artifact {name} ({exc.__class__.__name__})")
+        return False
+
+    with open(os.path.join(root, "build.pkl"), "rb") as f:
         d = pickle.load(f)
     mdp.points = [row for row in d["points"]]
     mdp.index = {mdp._key(pt): i for i, pt in enumerate(mdp.points)}
     mdp.C = d["C"]
     mdp.eta_n = d["eta_n"]
-    return mdp
+    mdp.P_action = None
+    if verbose:
+        print(f"  loaded build artifact {name}")
+    return True
 
 
-def _save_vi(path, V, policy, sweep, diff):
-    """Persist value-iteration progress atomically."""
-    tmp = path + ".tmp"
-    np.savez(tmp, V=V, policy=policy, sweep=sweep, diff=diff)
-    os.replace(tmp + ".npz", path)   # np.savez appends .npz to the tmp name
+def _save_vi_artifact(key, V, policy, sweep, diff, verbose=True):
+    """Log VI progress (like an ML epoch checkpoint)."""
+    run = _wandb_run()
+    if run is None:
+        return
+    import wandb
+
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "vi.npz")
+        np.savez(path, V=V, policy=policy, sweep=sweep, diff=diff)
+        art = wandb.Artifact(_artifact_name("vi", key), type="checkpoint")
+        art.add_file(path, name="vi.npz")
+        run.log_artifact(art, aliases=["latest", f"sweep-{sweep}"])
+    run.log({"vi/sweep": sweep, "vi/delta": float(diff)})
+    if verbose:
+        print(f"  [checkpoint] sweep {sweep}, delta={diff:.2e} "
+              f"-> {_artifact_name('vi', key)}:latest")
 
 
-def checkpointed_value_iteration(mdp, ckpt_path, checkpoint_seconds=60,
+def _load_vi_artifact(key, verbose=True):
+    """Load latest VI checkpoint from wandb, or None."""
+    run = _wandb_run()
+    if run is None:
+        return None
+    name = f"{_artifact_name('vi', key)}:latest"
+    try:
+        art = run.use_artifact(name)
+        root = art.download()
+    except Exception as exc:  # noqa: BLE001
+        if verbose:
+            print(f"  no VI artifact {name} ({exc.__class__.__name__})")
+        return None
+    data = np.load(os.path.join(root, "vi.npz"))
+    if verbose:
+        print(f"  loaded VI artifact {name} at sweep {int(data['sweep'])}")
+    return data
+
+
+def checkpointed_value_iteration(mdp, key, checkpoint_every=50,
                                  resume=True, verbose=True):
-    """Vectorised value iteration that saves progress every `checkpoint_seconds`
-    and can resume from `ckpt_path`. Also checkpoints on Ctrl-C / interruption.
+    """Value iteration with wandb artifacts every `checkpoint_every` sweeps.
 
-    Uses the same sparse Bellman backup as FiniteBeliefMDP.value_iteration
-    (Q[:,a] = C[:,a] + beta * P_a @ V) so it is fast as well as restartable.
+    Mirrors FiniteBeliefMDP.value_iteration, but can resume from the latest
+    VI artifact when a wandb run is active. Without a run, behaves like plain VI.
     """
     num_points = len(mdp.points)
     start_sweep = 0
     V = np.zeros(num_points)
     policy = np.zeros(num_points, dtype=int)
-
-    if resume and os.path.exists(ckpt_path):
-        data = np.load(ckpt_path)
-        V = data["V"]
-        policy = data["policy"].astype(int)
-        start_sweep = int(data["sweep"])
-        prev_diff = float(data["diff"])
-        if prev_diff < mdp.config.vi_tol:
-            mdp.V, mdp.policy, mdp.iterations = V, policy, start_sweep
-            if verbose:
-                print(f"  VI already converged (checkpoint {ckpt_path}); loaded.")
-            return V, policy
-        if verbose:
-            print(f"  resuming VI from {ckpt_path} at sweep {start_sweep} "
-                  f"(delta={prev_diff:.2e})")
-
-    mdp.transition_matrices()   # build (or reuse) the sparse per-action kernels
-    last_save = time.time()
     diff = np.inf
+
+    if resume:
+        data = _load_vi_artifact(key, verbose=verbose)
+        if data is not None:
+            V = data["V"]
+            policy = data["policy"].astype(int)
+            start_sweep = int(data["sweep"])
+            prev_diff = float(data["diff"])
+            if prev_diff < mdp.config.vi_tol:
+                mdp.V, mdp.policy, mdp.iterations = V, policy, start_sweep
+                if verbose:
+                    print("  VI already converged (wandb checkpoint); loaded.")
+                return V, policy
+            if verbose:
+                print(f"  resuming VI at sweep {start_sweep} "
+                      f"(delta={prev_diff:.2e})")
+
+    mdp.transition_matrices()
     sweep = start_sweep
     try:
         for sweep in range(start_sweep, mdp.config.vi_max_iter):
@@ -126,24 +194,22 @@ def checkpointed_value_iteration(mdp, ckpt_path, checkpoint_seconds=60,
             diff = np.max(np.abs(V_new - V))
             V = V_new
 
-            if time.time() - last_save >= checkpoint_seconds:
-                _save_vi(ckpt_path, V, policy, sweep + 1, diff)
-                last_save = time.time()
-                if verbose:
-                    print(f"  [checkpoint] sweep {sweep + 1}, delta={diff:.2e}")
+            if (sweep + 1) % checkpoint_every == 0:
+                _save_vi_artifact(key, V, policy, sweep + 1, diff,
+                                  verbose=verbose)
 
             if diff < mdp.config.vi_tol:
                 break
     except KeyboardInterrupt:
-        _save_vi(ckpt_path, V, policy, sweep + 1, diff)
-        print(f"\n  interrupted; saved VI checkpoint at sweep {sweep + 1} "
-              f"-> {ckpt_path}. Re-run to resume.")
+        _save_vi_artifact(key, V, policy, sweep + 1, diff, verbose=True)
+        print(f"\n  interrupted; saved VI checkpoint at sweep {sweep + 1}. "
+              f"Re-run under the same wandb project to resume.")
         raise
 
     mdp.V = V
     mdp.policy = policy
     mdp.iterations = sweep + 1
-    _save_vi(ckpt_path, V, policy, sweep + 1, diff)
+    _save_vi_artifact(key, V, policy, sweep + 1, diff, verbose=verbose)
     if verbose:
         print(f"value iteration: {mdp.iterations} sweeps, final delta={diff:.2e}, "
               f"V in [{V.min():.3f}, {V.max():.3f}]")
@@ -167,41 +233,44 @@ def make_prior(config):
     return q
 
 
-def build_and_solve(config, verbose=True, cache=True, ckpt_dir=CKPT_DIR,
-                    checkpoint_seconds=60):
-    """Build the finite belief-MDP and run value iteration on it.
+def build_and_solve(config, verbose=True, checkpoint=True,
+                    checkpoint_every=50):
+    """Solve via Exact VI or Perseus PBVI according to config.use_pbvi.
 
-    With cache=True, the build tables and value-iteration progress are saved to
-    `ckpt_dir` so an interrupted run (laptop sleep/shutdown) can resume instead
-    of starting over. Re-running with the same config picks up where it left off.
+    Exact VI (use_pbvi=False):
+        Builds the finite belief-MDP and runs value iteration. With
+        checkpoint=True and an active wandb.run, build tables and VI sweeps
+        are logged/resumed as artifacts (ML-epoch style).
 
-    Same end state as ExactVI(config).solve(): .V / .policy / .action_for / .value
-    are ready.
+    PBVI (use_pbvi=True):
+        Runs Perseus with config.pbvi_* hyperparameters.
     """
-    mdp = FiniteBeliefMDP(config)
     t0 = time.time()
 
-    if not cache:
+    if config.use_pbvi:
+        from solve_pbvi import PerseusPBVI
+        solver = PerseusPBVI(config)
+        solver.solve(verbose=verbose)
+        if verbose:
+            print(f"  PBVI |X|=m={solver.ss.m}, |B|={len(solver.B)}")
+        return solver
+
+    # ---- Exact VI ----
+    mdp = ExactVI(config)
+    key = _cache_key(config)
+
+    if not checkpoint or _wandb_run() is None:
+        if checkpoint and verbose and _wandb_run() is None:
+            print("  (no active wandb run; solving without checkpoints)")
         mdp.solve(verbose=verbose)
     else:
-        os.makedirs(ckpt_dir, exist_ok=True)
-        key = _cache_key(config)
-        build_path = os.path.join(ckpt_dir, f"build_{key}.pkl")
-        vi_path = os.path.join(ckpt_dir, f"vi_{key}.npz")
-
-        if os.path.exists(build_path):
-            if verbose:
-                print(f"  loading build checkpoint {build_path}")
-            _load_build(mdp, build_path)
-        else:
+        if not _load_build_artifact(mdp, key, verbose=verbose):
             mdp.build(verbose=verbose)
-            _save_build(mdp, build_path)
-            if verbose:
-                print(f"  wrote build checkpoint {build_path}")
-
-        checkpointed_value_iteration(mdp, vi_path,
-                                     checkpoint_seconds=checkpoint_seconds,
-                                     resume=True, verbose=verbose)
+            _save_build_artifact(mdp, key, verbose=verbose)
+        checkpointed_value_iteration(
+            mdp, key, checkpoint_every=checkpoint_every,
+            resume=True, verbose=verbose,
+        )
         mdp.solve_time = time.time() - t0
 
     if verbose:
@@ -221,18 +290,17 @@ def value_at_initial_belief(mdp, config, p0=None):
 
 
 def belief_summary(mdp, belief):
-    """MAP position, MAP map, and factorized entropy of a belief."""
+    """MAP position, MAP map, and config-aware uncertainty I(belief)."""
     ss = mdp.ss
     B = belief.reshape(ss.num_maps, ss.num_positions)
     pos_hat = ss.all_positions[int(B.sum(axis=0).argmax())]
     map_hat = ss.maps[int(B.sum(axis=1).argmax())]
-    H = mdp.costs.H_fact(belief)
-    return pos_hat, map_hat, H
+    I = mdp.costs.I(belief)
+    return pos_hat, map_hat, I
 
 
 def _map_id(ss, M):
-    """Index of map M in ss.maps (enumeration is base-L, first cell most
-    significant, matching itertools.product order)."""
+    """Index of map M in ss.maps (base-L, first cell most significant)."""
     mid = 0
     for v in np.asarray(M, dtype=np.int64).reshape(-1):
         mid = mid * ss.num_objects + int(v)
@@ -273,13 +341,7 @@ def belief_metrics(mdp, belief, true_map, true_pos=None):
 
 
 def confusion_kls(ss):
-    """KL(rho_d(.|l) || rho_d(.|l')) per label pair and in-range distance.
-
-    These are the theoretical per-observation decay rates of the posterior
-    odds of a wrong label: a cell with true label l, sensed every step at
-    distance dist, has its log-odds of l' driven down by KL per step (SLLN).
-    Infinite KL means one reading separates the labels with certainty.
-    """
+    """KL(rho_d(.|l) || rho_d(.|l')) per label pair and in-range distance."""
     out = []
     dists = sorted({float(np.linalg.norm(off)) for off in ss.all_offsets})
     for dist in dists:
@@ -302,7 +364,7 @@ def confusion_kls(ss):
 
 
 # ============================================================
-# (3) policies: optimal + baselines
+# policies: optimal + baselines
 # ============================================================
 
 def policy_optimal(mdp, belief, rng):
@@ -321,37 +383,23 @@ def policy_greedy(mdp, belief, rng):
     return mdp.actions[int(np.argmin(costs))]
 
 
-def policy_shannon(mdp, belief, rng):
-    """Myopic Shannon exploration: minimise expected entropy increase c_exp."""
-    costs = [mdp.costs.c_exp(belief, u) for u in mdp.actions]
-    return mdp.actions[int(np.argmin(costs))]
-
-
-def policy_rao(mdp, belief, rng):
-    """Myopic Rao exploration: minimise expected map-Hamming diversity increase."""
-    costs = [mdp.costs.c_rao(belief, u) for u in mdp.actions]
-    return mdp.actions[int(np.argmin(costs))]
-
-
 POLICIES = {
     "optimal": policy_optimal,
     "random": policy_random,
     "greedy": policy_greedy,
-    "shannon": policy_shannon,
-    "rao": policy_rao,
 }
 
 
 # ============================================================
-# simulation (policy-agnostic, records the full trajectory)
+# simulation
 # ============================================================
 
 def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
     """Roll out `policy` for one episode in the exact model.
 
-    `env_rng` drives the environment (true map, motion, observations) and
-    `policy_rng` drives the policy (only used by the random baseline). Splitting
-    the streams lets different policies see an identical environment.
+    `env_rng` drives the environment; `policy_rng` drives the policy (random
+    baseline). Splitting streams lets different policies share an environment.
+    Stage cost uses CostModel.c_exp (respects config.use_rao) + c_safe.
     """
     ss = mdp.ss
     if policy_rng is None:
@@ -365,8 +413,6 @@ def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
     belief = mdp.filter.initial_belief(tuple(true_pos), q)
     mine_cells = list(zip(*np.where(true_map == 1)))
 
-    # per-step belief quality vs the true map (recorded at t=0 and after
-    # every update, so each series has horizon+1 entries)
     metrics = {"p_true_map": [], "hamming": [], "msee_pos": [],
                "H_fact": [], "H_pos": []}
 
@@ -387,7 +433,7 @@ def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
         u = policy(mdp, belief, policy_rng)
         actions.append(tuple(int(x) for x in u))
 
-        c_exp = mdp.costs.c_exp(belief, u)
+        c_exp = mdp.costs.c_exp(belief, u)   # respects config.use_rao
         c_safe = mdp.costs.c_safe(belief, u)
         cost = config.lambda_exp * c_exp + c_safe
         step_costs.append(cost)
@@ -398,20 +444,17 @@ def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
         disc_safe += discount * c_safe
         discount *= config.beta
 
-        # advance the true position under P(p'|p,u)
         trans = ss.state_transition_kernel(true_pos, u)
         cells = list(trans.keys())
         probs = list(trans.values())
         true_pos = np.array(cells[env_rng.choice(len(cells), p=probs)])
         path.append(tuple(int(x) for x in true_pos))
 
-        # safety exposure: within d_min of any true mine
         for mc in mine_cells:
             if np.linalg.norm(true_pos - np.array(mc)) <= config.d_min:
                 mine_exposure += 1
                 break
 
-        # observe from the true state and update the belief with the exact filter
         y = ss.sample_observation(true_map, true_pos, env_rng)
         obs_labels.append(y)
         belief = mdp.filter.F(belief, y, u)
@@ -442,11 +485,10 @@ def simulate(mdp, config, policy, horizon, env_rng, policy_rng=None, p0=None):
 
 
 # ============================================================
-# terminal visualization (legacy-style bracketed grid)
+# terminal visualization
 # ============================================================
 
 def _render_grid(cell_strings, n):
-    """Print an n x n grid of already-formatted cell strings, legacy style."""
     width = max(len(cell_strings[i][j]) for i in range(n) for j in range(n))
     for i in range(n):
         row = " ".join(cell_strings[i][j].center(width) for j in range(n))
@@ -462,7 +504,6 @@ def render_map(true_map, title="true map (. empty, M mine, O object)"):
 
 
 def render_frames(true_map, path):
-    """Print one grid per step with the UUV drawn as X (the moving path)."""
     n = true_map.shape[0]
     print("path taken (X = UUV, over the true map):")
     for t, pos in enumerate(path):
@@ -474,7 +515,6 @@ def render_frames(true_map, path):
 
 
 def render_path_overlay(true_map, path):
-    """Single grid: each visited cell tagged with the time steps spent there."""
     n = true_map.shape[0]
     visits = {}
     for t, cell in enumerate(path):
@@ -495,7 +535,6 @@ def render_path_overlay(true_map, path):
 
 
 def render_trajectory_line(path, actions):
-    """One-liner: (0,0) --right--> (0,1) --down--> ..."""
     parts = [str(path[0])]
     for u, nxt in zip(actions, path[1:]):
         parts.append(f" --{ACTION_NAMES.get(u, u)}--> {nxt}")
@@ -506,7 +545,9 @@ def visualize_run(mdp, config, result, V0):
     """Full terminal report for a single rollout."""
     print("\n" + "=" * 52)
     print(f" UUV rollout  (n={config.n}, N_res={config.N_res}, "
-          f"r={config.detection_radius})")
+          f"r={config.detection_radius}, "
+          f"{'PBVI' if config.use_pbvi else 'ExactVI'}, "
+          f"{'Rao' if config.use_rao else 'Shannon'})")
     print("=" * 52)
 
     render_map(result["true_map"])
@@ -567,173 +608,66 @@ def _write_csv(rows, fields, path):
 
 
 # ============================================================
-# (1) single solve + visualize
+# plots (used by tests / notebooks)
 # ============================================================
 
-def run_solve(config, horizon=5, seed=0, out_dir=RESULTS_DIR, verbose=True,
-              cache=True, checkpoint_seconds=60):
-    os.makedirs(out_dir, exist_ok=True)
-    mdp = build_and_solve(config, verbose=verbose, cache=cache,
-                          ckpt_dir=os.path.join(out_dir, "checkpoints"),
-                          checkpoint_seconds=checkpoint_seconds)
-    V0 = value_at_initial_belief(mdp, config)
+def plot_msee_trajectories(trials, out_dir, ci=0.95):
+    """Paper-style mean MSEE vs t with confidence bands (Fig. 1a).
 
-    env_rng = np.random.default_rng(seed)
-    policy_rng = np.random.default_rng(seed + 10_000)
-    result = simulate(mdp, config, policy_optimal, horizon, env_rng, policy_rng)
-
-    visualize_run(mdp, config, result, V0)
-
-    record = {
-        "config": {"n": config.n, "detection_radius": config.detection_radius,
-                   "num_objects": config.num_objects, "N_res": config.N_res,
-                   "beta": config.beta, "horizon": horizon, "seed": seed},
-        "V_N_pi0": V0,
-        "true_map": result["true_map"],
-        "estimated_map": result["estimated_map"],
-        "path": result["path"],
-        "actions": result["actions"],
-        "discounted_cost": result["discounted_cost"],
-        "map_accuracy": result["map_accuracy"],
-        "mine_exposure": result["mine_exposure"],
-    }
-    _write_json(record, os.path.join(out_dir, "single_run.json"))
-    return mdp, result
-
-
-# ============================================================
-# (2)+(3) Monte-Carlo evaluation of optimal vs. baselines
-# ============================================================
-
-def run_eval(config, mdp=None, policies=("optimal", "greedy", "random"),
-             num_episodes=50, horizon=5, seed=0, out_dir=RESULTS_DIR,
-             verbose=True, cache=True, checkpoint_seconds=60):
-    os.makedirs(out_dir, exist_ok=True)
-    if mdp is None:
-        mdp = build_and_solve(config, verbose=verbose, cache=cache,
-                              ckpt_dir=os.path.join(out_dir, "checkpoints"),
-                              checkpoint_seconds=checkpoint_seconds)
-    V0 = value_at_initial_belief(mdp, config)
-
-    rows = []
-    for name in policies:
-        pol = POLICIES[name]
-        costs, accs, exps = [], [], []
-        for e in range(num_episodes):
-            # identical environment across policies; separate policy stream
-            env_rng = np.random.default_rng(seed + e)
-            policy_rng = np.random.default_rng(seed + e + 1_000_000)
-            res = simulate(mdp, config, pol, horizon, env_rng, policy_rng)
-            costs.append(res["discounted_cost"])
-            accs.append(res["map_accuracy"])
-            exps.append(res["mine_exposure"])
-        rows.append({
-            "policy": name,
-            "num_episodes": num_episodes,
-            "discounted_cost_mean": float(np.mean(costs)),
-            "discounted_cost_std": float(np.std(costs)),
-            "map_accuracy_mean": float(np.mean(accs)),
-            "map_accuracy_std": float(np.std(accs)),
-            "mine_exposure_mean": float(np.mean(exps)),
-            "mine_exposure_std": float(np.std(exps)),
-        })
-
-    if verbose:
-        print(f"\n=== Monte-Carlo evaluation "
-              f"({num_episodes} episodes, horizon {horizon}) ===")
-        print(f"V_N(pi_0) = {V0:.5f}")
-        print(f"  {'policy':>8} {'disc.cost':>18} {'map acc.':>14} "
-              f"{'mine exp.':>16}")
-        for r in rows:
-            print(f"  {r['policy']:>8} "
-                  f"{r['discounted_cost_mean']:>9.4f} +/-{r['discounted_cost_std']:<5.3f} "
-                  f"{100 * r['map_accuracy_mean']:>7.1f}% +/-{100 * r['map_accuracy_std']:<4.1f} "
-                  f"{r['mine_exposure_mean']:>7.3f} +/-{r['mine_exposure_std']:<5.3f}")
-
-    fields = ["policy", "num_episodes",
-              "discounted_cost_mean", "discounted_cost_std",
-              "map_accuracy_mean", "map_accuracy_std",
-              "mine_exposure_mean", "mine_exposure_std"]
-    _write_csv(rows, fields, os.path.join(out_dir, "evaluation.csv"))
-    _write_json({"V_N_pi0": V0, "results": rows},
-                os.path.join(out_dir, "evaluation.json"))
-    return rows
-
-
-# ============================================================
-# (1-theory) N_res near-optimality sweep
-# ============================================================
-
-def _write_sweep(rows, out_dir):
-    """Write the sweep CSV/JSON with gap-to-finest recomputed for current rows."""
-    finest_J = rows[-1]["J_gamma_n"]
-    for r in rows:
-        r["gap_to_finest"] = abs(r["J_gamma_n"] - finest_J)
-    fields = ["N_res", "m", "num_lattice_points", "covering_radius_b2",
-              "V_N_pi0", "J_gamma_n", "J_gamma_n_std", "gap_to_finest",
-              "vi_iterations"]
-    _write_csv(rows, fields, os.path.join(out_dir, "nres_sweep.csv"))
-    _write_json(rows, os.path.join(out_dir, "nres_sweep.json"))
-
-
-def run_sweep(n=2, detection_radius=1, num_objects=2, N_values=(1, 2, 3),
-              num_episodes=30, horizon=5, seed=0, out_dir=RESULTS_DIR,
-              plot=True, verbose=True, cache=True, checkpoint_seconds=60):
-    """Sweep the quantization resolution N and record convergence.
-
-    For each N: J(gamma_n) = simulated discounted cost, the finite-model value
-    V_N(pi_0), and the covering radius b_2. Validates J(gamma_n) -> J* as the
-    covering radius shrinks (Saldi/Kara quantization theorem).
-
-    Results are written after every N, so an interrupted sweep keeps the
-    resolutions it already finished (and cached builds let it resume the rest).
+    Left: map MSEE (expected Hamming under the map marginal).
+    Right: position MSEE (E[||p - p*||] under the position marginal).
+    One curve per policy in `trials`; band is mean ± z_{ci} * stderr.
     """
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from scipy.stats import norm
+    except ImportError:
+        print("  (matplotlib/scipy not available; skipping MSEE plot)")
+        return None
+
+    z = float(norm.ppf(0.5 + ci / 2.0))
+    colors = {"optimal": "C0", "greedy": "C1", "random": "C2",
+              "shannon": "C3", "rao": "C4"}
+
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    for name, runs in trials.items():
+        n = len(runs)
+        if n == 0:
+            continue
+        map_mat = np.stack([r["metrics"]["hamming"] for r in runs], axis=0)
+        pos_mat = np.stack([r["metrics"]["msee_pos"] for r in runs], axis=0)
+        ts = np.arange(map_mat.shape[1])
+        c = colors.get(name, None)
+
+        for ax, mat in ((axes[0], map_mat), (axes[1], pos_mat)):
+            mean = mat.mean(axis=0)
+            se = mat.std(axis=0) / max(np.sqrt(n), 1.0)
+            ax.plot(ts, mean, color=c, label=name)
+            ax.fill_between(ts, mean - z * se, mean + z * se,
+                            color=c, alpha=0.2)
+
+    axes[0].set_xlabel("$t$")
+    axes[0].set_ylabel(r"$\mathrm{MSEE}_{\mathrm{map}}(t)$")
+    axes[0].set_title("map MSEE (expected Hamming)")
+    axes[0].legend()
+    axes[1].set_xlabel("$t$")
+    axes[1].set_ylabel(r"$\mathrm{MSEE}_{\mathrm{pos}}(t)$")
+    axes[1].set_title("position MSEE")
+    axes[1].legend()
+
+    fig.tight_layout()
     os.makedirs(out_dir, exist_ok=True)
-    rows = []
-    for N in N_values:
-        cfg = POMDPConfig(n=n, detection_radius=detection_radius,
-                          num_objects=num_objects, N_res=N)
-        if verbose:
-            print(f"\n--- sweep N_res = {N} ---")
-        mdp = build_and_solve(cfg, verbose=verbose, cache=cache,
-                              ckpt_dir=os.path.join(out_dir, "checkpoints"),
-                              checkpoint_seconds=checkpoint_seconds)
-        V0 = value_at_initial_belief(mdp, cfg)
-
-        costs = []
-        for e in range(num_episodes):
-            env_rng = np.random.default_rng(seed + e)
-            res = simulate(mdp, cfg, policy_optimal, horizon, env_rng)
-            costs.append(res["discounted_cost"])
-
-        rows.append({
-            "N_res": N,
-            "m": mdp.ss.m,
-            "num_lattice_points": len(mdp.points),
-            "covering_radius_b2": float(mdp.lattice.covering_radius()),
-            "V_N_pi0": V0,
-            "J_gamma_n": float(np.mean(costs)),
-            "J_gamma_n_std": float(np.std(costs)),
-            "vi_iterations": mdp.iterations,
-        })
-        # persist partial results immediately after each resolution
-        _write_sweep(rows, out_dir)
-
-    if verbose:
-        print(f"\n=== N_res sweep (n={n}, L={num_objects}, m={rows[0]['m']}) ===")
-        print(f"  {'N':>3} {'|Pi_N|':>10} {'b_2':>10} {'V_N(pi0)':>12} "
-              f"{'J(gamma_n)':>12} {'gap':>10}")
-        for r in rows:
-            print(f"  {r['N_res']:>3} {r['num_lattice_points']:>10} "
-                  f"{r['covering_radius_b2']:>10.5f} {r['V_N_pi0']:>12.5f} "
-                  f"{r['J_gamma_n']:>12.5f} {r['gap_to_finest']:>10.5f}")
-
-    if plot:
-        _plot_sweep(rows, out_dir, n, num_objects)
-    return rows
+    path = os.path.join(out_dir, "msee_trajectories.png")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    print(f"  wrote {path}")
+    return path
 
 
-def _plot_sweep(rows, out_dir, n, num_objects):
+def plot_nres_sweep(rows, out_dir, n, num_objects):
+    """Near-optimality sweep: J(gamma_n) and gap vs covering radius."""
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -777,100 +711,8 @@ def _plot_sweep(rows, out_dir, n, num_objects):
     print(f"  wrote {fig_path}")
 
 
-# ============================================================
-# (4) map-belief convergence experiment
-# ============================================================
-
-def run_convergence(config, mdp=None, policies=("optimal", "greedy", "random"),
-                    num_episodes=30, horizon=40, seed=0, out_dir=RESULTS_DIR,
-                    plot=True, verbose=True, cache=True, checkpoint_seconds=60):
-    """Track how fast the map belief concentrates on the true map.
-
-    Rolls out each policy on identical environments (shared env seeds) and
-    records, at every step, pi_t^map(M*), the expected Hamming error,
-    H_fact(pi_t), and H_pos(pi_t). Also reports the sensor KL divergences,
-    which are the theoretical per-observation decay rates of the posterior
-    odds of a wrong label, and the empirical decay slope of
-    ln E[1 - pi_t^map(M*)].
-    """
-    os.makedirs(out_dir, exist_ok=True)
-    if mdp is None:
-        mdp = build_and_solve(config, verbose=verbose, cache=cache,
-                              ckpt_dir=os.path.join(out_dir, "checkpoints"),
-                              checkpoint_seconds=checkpoint_seconds)
-
-    T = horizon + 1
-    keys = ("p_true_map", "hamming", "H_fact", "H_pos")
-    curves = {}
-    for name in policies:
-        pol = POLICIES[name]
-        data = {k: np.zeros((num_episodes, T)) for k in keys}
-        for e in range(num_episodes):
-            env_rng = np.random.default_rng(seed + e)
-            policy_rng = np.random.default_rng(seed + e + 1_000_000)
-            res = simulate(mdp, config, pol, horizon, env_rng, policy_rng)
-            for k in keys:
-                data[k][e] = res["metrics"][k]
-        curves[name] = data
-        if verbose:
-            print(f"  {name}: final pi^map(M*) = "
-                  f"{data['p_true_map'][:, -1].mean():.4f}, "
-                  f"final Hamming = {data['hamming'][:, -1].mean():.4f}")
-
-    # theoretical per-observation rates from the confusion model
-    kls = confusion_kls(mdp.ss)
-    finite = [x["kl"] for x in kls if np.isfinite(x["kl"])]
-    kl_min = min(finite) if finite else float("nan")
-
-    # empirical decay slope of ln E[1 - pi_t^map(M*)]
-    slopes = {}
-    ts = np.arange(T)
-    for name in policies:
-        err = np.clip(1.0 - curves[name]["p_true_map"].mean(axis=0), 1e-16, None)
-        mask = (ts >= 1) & (err > 1e-8)
-        slopes[name] = (float(np.polyfit(ts[mask], np.log(err[mask]), 1)[0])
-                        if mask.sum() >= 2 else float("nan"))
-
-    if verbose:
-        print("\n=== convergence rates (nats per step) ===")
-        print(f"  slowest informative sensor KL (min over pairs/distances): "
-              f"{kl_min:.4f}")
-        for x in kls:
-            print(f"    dist={x['distance']:.2f}  "
-                  f"{x['true_label']}->{x['wrong_label']}: KL={x['kl']:.4f}")
-        for name in policies:
-            print(f"  fitted slope of ln E[1 - pi^map(M*)], {name}: "
-                  f"{slopes[name]:+.4f}")
-
-    # persist: long-format CSV + JSON with everything
-    rows = []
-    for name in policies:
-        for t in range(T):
-            row = {"policy": name, "t": t}
-            for k in keys:
-                row[f"{k}_mean"] = float(curves[name][k][:, t].mean())
-                row[f"{k}_std"] = float(curves[name][k][:, t].std())
-            rows.append(row)
-    fields = ["policy", "t"] + [f"{k}_{s}" for k in keys for s in ("mean", "std")]
-    _write_csv(rows, fields, os.path.join(out_dir, "convergence.csv"))
-    _write_json({
-        "config": {"n": config.n, "detection_radius": config.detection_radius,
-                   "num_objects": config.num_objects, "N_res": config.N_res,
-                   "epsilon": config.epsilon, "q_mine": config.q_mine,
-                   "lambda_exp": config.lambda_exp, "beta": config.beta,
-                   "num_episodes": num_episodes, "horizon": horizon,
-                   "seed": seed},
-        "sensor_kls": kls, "kl_min": kl_min, "fitted_slopes": slopes,
-        "curves": {name: {k: curves[name][k].mean(axis=0)
-                          for k in keys} for name in policies},
-    }, os.path.join(out_dir, "convergence.json"))
-
-    if plot:
-        _plot_convergence(curves, kl_min, num_episodes, out_dir)
-    return curves, kls, slopes
-
-
-def _plot_convergence(curves, kl_min, num_episodes, out_dir):
+def plot_convergence(curves, kl_min, num_episodes, out_dir):
+    """Map-belief convergence: mass on M*, Hamming, rate, entropies."""
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -888,7 +730,6 @@ def _plot_convergence(curves, kl_min, num_episodes, out_dir):
         ax.plot(ts, mean, color=color, label=label)
         ax.fill_between(ts, lo, mean + se, color=color, alpha=0.2)
 
-    # figure 1: belief mass on the true map + expected Hamming error
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
     for name, data in curves.items():
         ts = np.arange(data["p_true_map"].shape[1])
@@ -911,7 +752,6 @@ def _plot_convergence(curves, kl_min, num_episodes, out_dir):
     plt.close(fig)
     print(f"  wrote {path}")
 
-    # figure 2: decay rate of the residual error vs the theoretical KL slope
     fig, ax = plt.subplots(figsize=(6.5, 4.4))
     anchor = None
     for name, data in curves.items():
@@ -919,9 +759,9 @@ def _plot_convergence(curves, kl_min, num_episodes, out_dir):
         err = np.clip(1.0 - data["p_true_map"].mean(axis=0), 1e-16, None)
         ax.plot(ts, np.log(err), color=colors.get(name), label=name)
         if name == "optimal":
-            anchor = np.log(err[1])
+            anchor = np.log(err[1]) if len(err) > 1 else np.log(err[0])
     if anchor is not None and np.isfinite(kl_min):
-        ts = np.arange(curves["optimal"]["p_true_map"].shape[1])
+        ts = np.arange(next(iter(curves.values()))["p_true_map"].shape[1])
         ax.plot(ts, anchor - kl_min * (ts - 1), "k--", alpha=0.7,
                 label=rf"slope $-\mathrm{{KL}}_{{\min}} = {-kl_min:.3f}$")
     ax.set_xlabel("$t$")
@@ -934,7 +774,6 @@ def _plot_convergence(curves, kl_min, num_episodes, out_dir):
     plt.close(fig)
     print(f"  wrote {path}")
 
-    # figure 3: factorized entropy and position entropy vs time
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
     for name, data in curves.items():
         ts = np.arange(data["H_fact"].shape[1])
@@ -955,137 +794,3 @@ def _plot_convergence(curves, kl_min, num_episodes, out_dir):
     fig.savefig(path, dpi=150)
     plt.close(fig)
     print(f"  wrote {path}")
-
-
-# ============================================================
-# CLI
-# ============================================================
-
-def _add_checkpoint_args(p):
-    p.add_argument("--no-cache", action="store_true",
-                   help="disable build/VI checkpointing (recompute from scratch)")
-    p.add_argument("--checkpoint-seconds", type=int, default=60,
-                   help="wall-clock seconds between value-iteration checkpoints")
-
-
-def _add_common(p):
-    p.add_argument("--n", type=int, default=2)
-    p.add_argument("--detection-radius", type=int, default=1)
-    p.add_argument("--num-objects", type=int, default=2)
-    p.add_argument("--n-res", type=int, default=3)
-    p.add_argument("--horizon", type=int, default=5)
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--out-dir", type=str, default=RESULTS_DIR)
-    _add_checkpoint_args(p)
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description="UUV belief-MDP driver.")
-    sub = parser.add_subparsers(dest="command")
-
-    ps = sub.add_parser("solve", help="solve + visualize one rollout")
-    _add_common(ps)
-
-    pe = sub.add_parser("eval", help="Monte-Carlo evaluation vs. baselines")
-    _add_common(pe)
-    pe.add_argument("--episodes", type=int, default=50)
-
-    pw = sub.add_parser("sweep", help="N_res near-optimality sweep")
-    pw.add_argument("--n", type=int, default=2)
-    pw.add_argument("--detection-radius", type=int, default=1)
-    pw.add_argument("--num-objects", type=int, default=2)
-    pw.add_argument("--n-values", type=int, nargs="+", default=[1, 2, 3])
-    pw.add_argument("--episodes", type=int, default=30)
-    pw.add_argument("--horizon", type=int, default=5)
-    pw.add_argument("--seed", type=int, default=0)
-    pw.add_argument("--out-dir", type=str, default=RESULTS_DIR)
-    _add_checkpoint_args(pw)
-
-    pc = sub.add_parser("convergence", help="map-belief convergence experiment")
-    pc.add_argument("--n", type=int, default=2)
-    pc.add_argument("--detection-radius", type=int, default=1)
-    pc.add_argument("--num-objects", type=int, default=2)
-    pc.add_argument("--n-res", type=int, default=3)
-    pc.add_argument("--episodes", type=int, default=30)
-    pc.add_argument("--horizon", type=int, default=40)
-    pc.add_argument("--epsilon", type=float, default=None,
-                    help="sensor noise override (default: config value)")
-    pc.add_argument("--seed", type=int, default=0)
-    pc.add_argument("--out-dir", type=str, default=RESULTS_DIR)
-    _add_checkpoint_args(pc)
-
-    pa = sub.add_parser("all", help="solve + eval + sweep + convergence (default)")
-    _add_common(pa)
-    pa.add_argument("--episodes", type=int, default=50)
-    pa.add_argument("--n-values", type=int, nargs="+", default=[1, 2, 3])
-    pa.add_argument("--conv-horizon", type=int, default=40,
-                    help="horizon for the convergence experiment (default: 40)")
-    pa.add_argument("--conv-episodes", type=int, default=None,
-                    help="episodes for convergence (default: max(10, episodes//2))")
-
-    # default to the "all" subcommand when none is given (also for flags-only)
-    if argv is None:
-        argv = sys.argv[1:]
-    commands = {"solve", "eval", "sweep", "convergence", "all"}
-    if not argv or argv[0] not in commands:
-        argv = ["all"] + list(argv)
-
-    args = parser.parse_args(argv)
-    command = args.command
-    cache = not args.no_cache
-    ckpt_s = args.checkpoint_seconds
-
-    if command == "solve":
-        cfg = POMDPConfig(n=args.n, detection_radius=args.detection_radius,
-                          num_objects=args.num_objects, N_res=args.n_res)
-        run_solve(cfg, horizon=args.horizon, seed=args.seed, out_dir=args.out_dir,
-                  cache=cache, checkpoint_seconds=ckpt_s)
-
-    elif command == "eval":
-        cfg = POMDPConfig(n=args.n, detection_radius=args.detection_radius,
-                          num_objects=args.num_objects, N_res=args.n_res)
-        run_eval(cfg, num_episodes=args.episodes, horizon=args.horizon,
-                 seed=args.seed, out_dir=args.out_dir,
-                 cache=cache, checkpoint_seconds=ckpt_s)
-
-    elif command == "sweep":
-        run_sweep(n=args.n, detection_radius=args.detection_radius,
-                  num_objects=args.num_objects, N_values=tuple(args.n_values),
-                  num_episodes=args.episodes, horizon=args.horizon,
-                  seed=args.seed, out_dir=args.out_dir,
-                  cache=cache, checkpoint_seconds=ckpt_s)
-
-    elif command == "convergence":
-        kwargs = dict(n=args.n, detection_radius=args.detection_radius,
-                      num_objects=args.num_objects, N_res=args.n_res)
-        if args.epsilon is not None:
-            kwargs["epsilon"] = args.epsilon
-        cfg = POMDPConfig(**kwargs)
-        run_convergence(cfg, num_episodes=args.episodes, horizon=args.horizon,
-                        seed=args.seed, out_dir=args.out_dir,
-                        cache=cache, checkpoint_seconds=ckpt_s)
-
-    elif command == "all":
-        cfg = POMDPConfig(n=args.n, detection_radius=args.detection_radius,
-                          num_objects=args.num_objects, N_res=args.n_res)
-        mdp, _ = run_solve(cfg, horizon=args.horizon, seed=args.seed,
-                           out_dir=args.out_dir, cache=cache,
-                           checkpoint_seconds=ckpt_s)
-        run_eval(cfg, mdp=mdp, num_episodes=args.episodes, horizon=args.horizon,
-                 seed=args.seed, out_dir=args.out_dir,
-                 cache=cache, checkpoint_seconds=ckpt_s)
-        run_sweep(n=args.n, detection_radius=args.detection_radius,
-                  num_objects=args.num_objects, N_values=tuple(args.n_values),
-                  num_episodes=max(10, args.episodes // 2), horizon=args.horizon,
-                  seed=args.seed, out_dir=args.out_dir,
-                  cache=cache, checkpoint_seconds=ckpt_s)
-        conv_eps = (args.conv_episodes if args.conv_episodes is not None
-                    else max(10, args.episodes // 2))
-        run_convergence(cfg, mdp=mdp, num_episodes=conv_eps,
-                        horizon=args.conv_horizon, seed=args.seed,
-                        out_dir=args.out_dir, cache=cache,
-                        checkpoint_seconds=ckpt_s)
-
-
-if __name__ == "__main__":
-    main()

@@ -62,13 +62,16 @@ class FiniteBeliefMDP:
         self.eta_n = [[[] for _ in range(num_actions)] for _ in range(num_points)]
 
         for i, pi in enumerate(self.points):
-            H_pi = self.costs.H_fact(pi)
+            I_pi = self.costs.I(pi)
 
             for a, u in enumerate(self.actions):
                 # F(pi,y,u) and G(y|pi,u) for every reachable observation y
                 pv, Bnext = self.filter.successors(pi, u)
 
-                expected_H = float(pv @ self.costs.H_fact_batch(Bnext))
+                expected_I = float(pv @ self.costs.I_batch(Bnext))
+                c_exp = expected_I - I_pi
+                c_safe = self.costs.c_safe(pi, u)
+                self.C[i, a] = self.config.lambda_exp * c_exp + c_safe
 
                 k = self.lattice.quantize_batch(Bnext.reshape(len(pv), -1))
                 trans = {}
@@ -76,9 +79,6 @@ class FiniteBeliefMDP:
                     j = self.index[k[r].tobytes()]
                     trans[j] = trans.get(j, 0.0) + float(pv[r])
 
-                c_exp = expected_H - H_pi
-                c_safe = self.costs.c_safe(pi, u)
-                self.C[i, a] = self.config.lambda_exp * c_exp + c_safe
                 self.eta_n[i][a] = list(trans.items())
 
             if verbose and (i + 1) % max(1, num_points // 10) == 0:
@@ -181,4 +181,3 @@ class FiniteBeliefMDP:
 
 # Alias so Exact VI and Perseus PBVI read as peer solvers.
 ExactVI = FiniteBeliefMDP
-

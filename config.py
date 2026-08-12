@@ -23,7 +23,18 @@ class POMDPConfig:
     lambda_obj: float = 1.0           # safety weight for non-mine objects
     beta: float = 0.98                # discount factor
 
+    # ==== exploration cost ====
+    use_rao: bool = False           # False -> c_exp: shannon entropy H_fact, 
+                                    # True -> c_exp: rao quadratic entropy W_1
+
     # ==== belief quantization + value iteration ====
     N_res: int = 3                    # type-lattice resolution
     vi_tol: float = 1e-6              # value-iteration convergence tolerance
     vi_max_iter: int = 1000           # value-iteration iteration cap
+
+    # ==== solver ====
+    use_pbvi: bool = False
+    pbvi_num_beliefs: int = 250
+    pbvi_max_iter: int = 100
+    pbvi_tol: float = 1e-4
+    pbvi_seed: int = 0
