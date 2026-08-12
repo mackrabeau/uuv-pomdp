@@ -146,7 +146,7 @@ def run_comparison(
     base_cfg = POMDPConfig(**kwargs)
 
     solver_label = "pbvi" if use_pbvi else "vi"
-    exp_label = "-".join(exp_modes) if len(exp_modes) > 1 else exp_modes[0]
+    exp_label = "shannon+rao" if len(exp_modes) > 1 else exp_modes[0]
     run = wandb_init(
         project=project,
         name=f"policy-comparison-{solver_label}-{exp_label}-n{n}",
@@ -246,7 +246,7 @@ def main(argv=None):
     p.add_argument("--n", type=int, default=2)
     p.add_argument("--detection-radius", type=int, default=1)
     p.add_argument("--num-objects", type=int, default=2)
-    p.add_argument("--n-res", type=int, default=3)
+    p.add_argument("--n-res", type=int, default=4)
     p.add_argument("--epsilon", type=float, default=None)
     p.add_argument("--slip-prob", type=float, default=None)
     p.add_argument("--use-pbvi", action="store_true", default=True)
