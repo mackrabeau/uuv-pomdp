@@ -8,7 +8,7 @@ PBVI J* at each level, log runtimes and |J_VI − J_PBVI| to wandb.
 
 Run from repo root:
     python -m tests.solver_validation
-    WANDB_MODE=offline python -m tests.solver_validation --n-values 1 2 3
+    WANDB_MODE=offline python -m tests.solver_validation --n-values 1 2 3 4
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ def run_validation(
     n: int = 2,
     detection_radius: int = 1,
     num_objects: int = 2,
-    N_values=(1, 2, 3),
+    N_values=(1, 2, 3, 4),
     num_beliefs: int = 250,
     max_iter: int = 100,
     tol: float = 1e-4,

@@ -28,7 +28,7 @@ class POMDPConfig:
                                     # True -> c_exp: rao quadratic entropy W_1
 
     # ==== belief quantization + value iteration ====
-    N_res: int = 3                    # type-lattice resolution
+    N_res: int = 4                    # type-lattice resolution
     vi_tol: float = 1e-6              # value-iteration convergence tolerance
     vi_max_iter: int = 1000           # value-iteration iteration cap
 

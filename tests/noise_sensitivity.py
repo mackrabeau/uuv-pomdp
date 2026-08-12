@@ -10,6 +10,8 @@ Run from repo root:
     python -m tests.noise_sensitivity
     python -m tests.noise_sensitivity --epsilons 0.01 0.05 --slip-probs 0.0 0.01
     python -m tests.noise_sensitivity --betas 0.99 0.95 0.90
+    python -m tests.noise_sensitivity --use-vi
+
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ def run_noise_sweep(
     n: int = 2,
     detection_radius: int = 1,
     num_objects: int = 2,
-    N_res: int = 3,
+    N_res: int = 5,
     epsilons=DEFAULT_EPSILONS,
     slip_probs=DEFAULT_SLIPS,
     betas=DEFAULT_BETAS,

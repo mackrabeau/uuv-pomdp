@@ -275,6 +275,25 @@ def log_single_result(
             wandb.log({"msee_trajectories": wandb.Image(fig_path)})
 
 
+def _current_wandb_step() -> int:
+    """Return the current wandb global step, or 0 if unavailable."""
+    try:
+        import wandb
+        run = getattr(wandb, "run", None)
+        if run is None:
+            return 0
+        for attr in ("step", "_step"):
+            value = getattr(run, attr, None)
+            if value is not None:
+                try:
+                    return int(value)
+                except (TypeError, ValueError):
+                    pass
+    except Exception:
+        return 0
+    return 0
+
+
 def log_noise_cell(
     result: SingleResult,
     *,
@@ -285,6 +304,7 @@ def log_noise_cell(
 ) -> int:
     """Log one (ε, ζ, β) cell: one wandb step per policy. Returns next step."""
     import wandb
+    step = max(step, _current_wandb_step())
     for name, s in result.summaries.items():
         wandb.log({
             "epsilon": float(epsilon),
