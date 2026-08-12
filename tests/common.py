@@ -159,7 +159,7 @@ def run_single(
         solver_label = "pbvi" if config.use_pbvi else "vi"
         exp_label = "rao" if config.use_rao else "shannon"
         print(f"  solve  solver={solver_label}  exp={exp_label}  "
-              f"n={config.n}  eps={config.epsilon}  zeta={config.slip_prob}")
+              f"n={config.n}  eps={config.epsilon}  zeta={config.slip_prob}   beta={config.beta}")
 
     solver = make_solver(config, verbose=verbose, checkpoint=checkpoint)
     trials = run_paired_trials(

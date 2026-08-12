@@ -75,7 +75,7 @@ def run_comparison(
     n: int = 2,
     detection_radius: int = 1,
     num_objects: int = 2,
-    N_res: int = 3,
+    N_res: int = 4,
     epsilon: float | None = None,
     slip_prob: float | None = None,
     use_pbvi: bool = False,
