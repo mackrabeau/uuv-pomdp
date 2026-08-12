@@ -9,7 +9,7 @@ and cost decomposed into exploration vs safety components.
 
 Run from repo root:
     python -m tests.policy_comparison
-    python -m tests.policy_comparison --use-pbvi --episodes 50
+    python -m tests.policy_comparison --use-vi --episodes 50
     python -m tests.policy_comparison --use-rao
 """
 
