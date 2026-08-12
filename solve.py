@@ -611,7 +611,8 @@ def _write_csv(rows, fields, path):
 # plots (used by tests / notebooks)
 # ============================================================
 
-def plot_msee_trajectories(trials, out_dir, ci=0.95):
+def plot_msee_trajectories(trials, out_dir, ci=0.95, filename="msee_trajectories.png",
+                           title=None):
     """Paper-style mean MSEE vs t with confidence bands (Fig. 1a).
 
     Left: map MSEE (expected Hamming under the map marginal).
@@ -628,10 +629,17 @@ def plot_msee_trajectories(trials, out_dir, ci=0.95):
         return None
 
     z = float(norm.ppf(0.5 + ci / 2.0))
-    colors = {"optimal": "C0", "greedy": "C1", "random": "C2",
-              "shannon": "C3", "rao": "C4"}
+    # stable colors for short names and exp-prefixed labels
+    colors = {
+        "optimal": "C0", "greedy": "C1", "random": "C2",
+        "optimal-shannon": "C0", "greedy-shannon": "C1",
+        "optimal-rao": "C3", "greedy-rao": "C4",
+        "shannon": "C3", "rao": "C4",
+    }
 
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    if title:
+        fig.suptitle(title)
     for name, runs in trials.items():
         n = len(runs)
         if n == 0:
@@ -659,7 +667,7 @@ def plot_msee_trajectories(trials, out_dir, ci=0.95):
 
     fig.tight_layout()
     os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, "msee_trajectories.png")
+    path = os.path.join(out_dir, filename)
     fig.savefig(path, dpi=150)
     plt.close(fig)
     print(f"  wrote {path}")

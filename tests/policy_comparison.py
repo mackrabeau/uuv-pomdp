@@ -1,9 +1,12 @@
-"""Policy comparison (optimal / greedy [/ random]) × exploration cost.
+"""Policy comparison (optimal / greedy / random) × exploration cost.
 
-Default: Shannon and Rao in one run — 4 curves
-  optimal-shannon, greedy-shannon, optimal-rao, greedy-rao
-on the same MSEE plot / wandb series. Opt into a single exploration cost
-with --exp shannon or --exp rao.
+Default: Shannon and Rao in one run — three MSEE figures:
+  1. all five: optimal-shannon, greedy-shannon, optimal-rao, greedy-rao, random
+  2. shannon only: optimal, greedy, random
+  3. rao only: optimal, greedy, random
+
+Opt into a single exploration cost with --exp shannon or --exp rao
+(then only the matching figure(s) are produced).
 
 Run from repo root:
     python -m tests.policy_comparison
@@ -23,6 +26,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+import solve
 from tests.common import (
     RESULTS_DIR, WANDB_PROJECT, SingleResult, config_dict,
     define_trajectory_metrics, log_single_result, run_single, wandb_init,
@@ -30,9 +34,13 @@ from tests.common import (
 )
 from config import POMDPConfig
 
-# Default: two policies × two exploration costs = 4 lines.
-DEFAULT_POLICIES = ("optimal", "greedy")
+# Default: three policies × two exploration costs; random is shared (not
+# exp-prefixed) so the combined plot has 5 curves.
+DEFAULT_POLICIES = ("optimal", "greedy", "random")
 EXP_MODES = ("shannon", "rao")
+# Action selection for these does not depend on c_exp; keep one unprefixed
+# curve on the combined plot (MSEE identical under CRN across exp modes).
+SHARED_POLICIES = frozenset({"random"})
 
 
 def _parse_exp(s: str) -> tuple[str, ...]:
@@ -47,9 +55,16 @@ def _parse_exp(s: str) -> tuple[str, ...]:
 
 
 def _relabel(result: SingleResult, exp: str) -> SingleResult:
-    """Prefix policy keys with exploration label (e.g. optimal-shannon)."""
+    """Prefix policy keys with exploration label (e.g. optimal-shannon).
+
+    Shared baselines (random) keep their short name.
+    """
     def pref(d):
-        return {f"{k}-{exp}": v for k, v in d.items()}
+        out = {}
+        for k, v in d.items():
+            key = k if k in SHARED_POLICIES else f"{k}-{exp}"
+            out[key] = v
+        return out
     return SingleResult(
         config=result.config,
         solver=result.solver,
@@ -60,15 +75,47 @@ def _relabel(result: SingleResult, exp: str) -> SingleResult:
 
 
 def _merge(parts: list[SingleResult], config: POMDPConfig) -> SingleResult:
+    """Merge labeled results; first write wins for shared (random) keys."""
     trials, summaries, curves = {}, {}, {}
     for r in parts:
-        trials.update(r.trials)
-        summaries.update(r.summaries)
-        curves.update(r.curves)
+        for d_dst, d_src in (
+            (trials, r.trials),
+            (summaries, r.summaries),
+            (curves, r.curves),
+        ):
+            for k, v in d_src.items():
+                if k not in d_dst:
+                    d_dst[k] = v
     return SingleResult(
         config=config, solver=None, trials=trials,
         summaries=summaries, curves=curves,
     )
+
+
+def _plot_comparison_figures(
+    merged: SingleResult,
+    by_exp_trials: dict[str, dict],
+    out_dir: str,
+) -> dict[str, str]:
+    """Write combined + per-exp MSEE PNGs. Returns name -> path."""
+    paths = {}
+    p = solve.plot_msee_trajectories(
+        merged.trials, out_dir,
+        filename="msee_all.png",
+        title="all policies",
+    )
+    if p is not None:
+        paths["all"] = p
+
+    for exp, trials in by_exp_trials.items():
+        p = solve.plot_msee_trajectories(
+            trials, out_dir,
+            filename=f"msee_{exp}.png",
+            title=f"{exp}: optimal / greedy / random",
+        )
+        if p is not None:
+            paths[exp] = p
+    return paths
 
 
 def run_comparison(
@@ -128,6 +175,7 @@ def run_comparison(
 
     parts = []
     by_exp = {}
+    by_exp_trials = {}
     for exp in exp_modes:
         cfg = replace(base_cfg, use_rao=(exp == "rao"))
         if verbose:
@@ -137,6 +185,7 @@ def run_comparison(
             horizon=horizon, seed=seed, checkpoint=checkpoint,
             verbose=verbose, out_dir=out_dir,
         )
+        by_exp_trials[exp] = result.trials
         labeled = _relabel(result, exp)
         parts.append(labeled)
         by_exp[exp] = {
@@ -148,7 +197,16 @@ def run_comparison(
     series = tuple(merged.summaries.keys())
     log_single_result(
         merged, policies=series, horizon=horizon, out_dir=out_dir,
+        include_plot=False,
     )
+
+    plot_paths = _plot_comparison_figures(merged, by_exp_trials, out_dir)
+    if plot_paths:
+        import wandb
+        wandb.log({
+            f"msee_trajectories/{name}": wandb.Image(path)
+            for name, path in plot_paths.items()
+        })
 
     record = {
         "exp_modes": list(exp_modes),
@@ -160,6 +218,7 @@ def run_comparison(
                    for k, (mean, se) in cur.items()}
             for name, cur in merged.curves.items()
         },
+        "plots": plot_paths,
     }
     write_json(record, os.path.join(out_dir, "policy_comparison.json"))
 
@@ -173,6 +232,10 @@ def run_comparison(
                   f"{s['violations_mean']:>8.3f} "
                   f"{s['terminal_msee_map_mean']:>10.4f} "
                   f"{s['terminal_msee_pos_mean']:>10.4f}")
+        if plot_paths:
+            print("\n  plots:")
+            for name, path in plot_paths.items():
+                print(f"    {name}: {path}")
 
     run.finish()
     return merged.trials, merged.summaries
@@ -191,11 +254,12 @@ def main(argv=None):
                    help="use Exact VI instead of PBVI")
     p.add_argument(
         "--exp", type=_parse_exp, default=EXP_MODES,
-        help="exploration cost: shannon, rao, or both (default: both → 4 lines)",
+        help="exploration cost: shannon, rao, or both "
+             "(default: both → 5-line + per-exp 3-line plots)",
     )
     p.add_argument(
         "--policies", type=str, nargs="+", default=list(DEFAULT_POLICIES),
-        help="policies to compare (default: optimal greedy)",
+        help="policies to compare (default: optimal greedy random)",
     )
     p.add_argument("--episodes", type=int, default=30)
     p.add_argument("--horizon", type=int, default=20)
