@@ -378,7 +378,7 @@ def policy_random(mdp, belief, rng):
 
 
 def policy_greedy(mdp, belief, rng):
-    """Myopic baseline: minimise the one-step stage cost c(pi,u)."""
+    """Greedy baseline: minimise the one-step stage cost c(pi,u)."""
     costs = [mdp.costs.stage_cost(belief, u) for u in mdp.actions]
     return mdp.actions[int(np.argmin(costs))]
 
