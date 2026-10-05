@@ -32,6 +32,9 @@ void Config::validate() const {
     if (rh_depth < 1 || rh_samples < 1) throw std::invalid_argument("rh_depth, rh_samples must be >= 1");
     if (mcts_sims < 1 || mcts_depth < 1 || rollout_depth < 0) throw std::invalid_argument("mcts_sims, mcts_depth must be >= 1, rollout_depth >= 0");
     if (threads < 1) throw std::invalid_argument("threads must be >= 1");
+    if (eval != "none" && eval != "heuristic" && eval != "net")
+        throw std::invalid_argument("eval must be none, heuristic or net");
+    if (eval == "net" && value_net.empty()) throw std::invalid_argument("eval=net needs value_net");
 }
 
 Model::Model(const Config& cfg) : cfg_(cfg) {

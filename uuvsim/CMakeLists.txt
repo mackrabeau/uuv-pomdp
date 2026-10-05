@@ -24,7 +24,8 @@ add_library(uuvcore STATIC
   core/src/model.cpp
   core/src/belief.cpp
   core/src/policy.cpp
-  core/src/episode.cpp)
+  core/src/episode.cpp
+  core/src/evaluator.cpp)
 target_include_directories(uuvcore PUBLIC core/include)
 set_target_properties(uuvcore PROPERTIES POSITION_INDEPENDENT_CODE ON)
 find_package(Threads REQUIRED)

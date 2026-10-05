@@ -5,6 +5,7 @@
 
 #include "uuv/belief.hpp"
 #include "uuv/episode.hpp"
+#include "uuv/evaluator.hpp"
 #include "uuv/policy.hpp"
 
 namespace py = pybind11;
@@ -62,6 +63,14 @@ Obs make_obs(const Model& m, py::array_t<int8_t, py::array::c_style | py::array:
     return o;
 }
 
+py::array_t<float> features_of(const Model& m, const Belief& b) {
+    std::vector<float> f;
+    belief_features(to_factored(m, b), f);
+    py::array_t<float> a({kFeatureChannels, m.n, m.n});
+    std::copy(f.begin(), f.end(), a.mutable_data());
+    return a;
+}
+
 // Belief bound together with the Model it points into (keeps it alive)
 struct PyBelief {
     std::shared_ptr<Model> model;
@@ -117,6 +126,12 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("pw_alpha", &Config::pw_alpha)
         .def_readwrite("rollout_eps", &Config::rollout_eps)
         .def_readwrite("threads", &Config::threads)
+        .def_readwrite("rh_time_ms", &Config::rh_time_ms)
+        .def_readwrite("rh_quiesce", &Config::rh_quiesce)
+        .def_readwrite("rh_prune", &Config::rh_prune)
+        .def_readwrite("eval", &Config::eval)
+        .def_readwrite("value_net", &Config::value_net)
+        .def_readwrite("heur_scale", &Config::heur_scale)
         .def("validate", &Config::validate)
         .def("to_dict", [](const Config& c) {
             py::object o = py::cast(c);
@@ -124,7 +139,8 @@ PYBIND11_MODULE(_core, mod) {
             for (const char* k : {"n", "r", "L", "q", "slip", "eps", "p0", "known_position", "d_min", "lambda_exp",
                                   "lambda_mine", "lambda_obj", "beta", "horizon", "particles", "resample_threshold",
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
-                                  "pw_k", "pw_alpha", "rollout_eps", "threads"})
+                                  "pw_k", "pw_alpha", "rollout_eps", "threads", "rh_time_ms", "rh_quiesce",
+                                  "rh_prune", "eval", "value_net", "heur_scale"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
             return d;
@@ -213,6 +229,8 @@ PYBIND11_MODULE(_core, mod) {
         .def("cell_marginals",
              [](const Episode& e) { return grid(e.belief().cell_marginals(), e.model().n, e.model().L); })
         .def("log", [](const Episode& e) { return log_to_dict(e.log()); })
+        .def("features", [](const Episode& e) { return features_of(e.model(), e.belief()); },
+             "Value-net input features of the current belief, float32 (C, n, n).")
         .def("last", [](const Episode& e) {
             py::dict d = log_to_dict({e.log().back()});
             py::dict out;
@@ -237,5 +255,14 @@ PYBIND11_MODULE(_core, mod) {
         "Run one episode per seed in parallel; returns a list of per-episode dicts of arrays.");
 
     mod.def("policy_kinds", &policy_kinds);
+    mod.attr("FEATURE_CHANNELS") = kFeatureChannels;
+    mod.def(
+        "net_forward",
+        [](const std::string& path, py::array_t<float, py::array::c_style | py::array::forcecast> x) {
+            if (x.ndim() != 3 || x.shape(0) != kFeatureChannels || x.shape(1) != x.shape(2))
+                throw std::invalid_argument("features must be (C, n, n)");
+            return ValueNet::load(path)->forward(x.data(), (int)x.shape(1));
+        },
+        "C++ forward pass of a value-net file (for parity checks with PyTorch).");
     mod.def("exact_state_count", [](const Config& c) { return ExactBelief::state_count(Model(c)); });
 }

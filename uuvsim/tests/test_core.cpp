@@ -1,11 +1,14 @@
 // Minimal self-contained tests (no framework). Run: ./uuv_tests
 #include <cmath>
+#include <cstdint>
+#include <fstream>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 
 #include "uuv/belief.hpp"
 #include "uuv/episode.hpp"
+#include "uuv/evaluator.hpp"
 #include "uuv/policy.hpp"
 
 using namespace uuv;
@@ -177,12 +180,68 @@ static void test_lawnmower_coverage() {
     CHECK(unseen == 0, "%d cells never observed", unseen);
 }
 
+// A hand-written 1-layer net (1x1 conv picking the entropy channel) must
+// evaluate to the sum of normalised cell entropies.
+static void test_value_net_file() {
+    std::printf("value net loader + forward\n");
+    const std::string path = "uuv_test_net.bin";
+    {
+        std::ofstream f(path, std::ios::binary);
+        auto i32 = [&](int32_t v) { f.write(reinterpret_cast<char*>(&v), 4); };
+        auto f32 = [&](float v) { f.write(reinterpret_cast<char*>(&v), 4); };
+        f.write("UUVN", 4);
+        i32(1);
+        i32(kFeatureChannels);
+        i32(1);
+        f32(2.0f);  // out_scale
+        f32(0.5f);  // out_bias
+        i32(kFeatureChannels);
+        i32(1);
+        i32(1);
+        i32(1);
+        i32(0);
+        for (int c = 0; c < kFeatureChannels; ++c) f32(c == 3 ? 1.0f : 0.0f);
+        f32(0.0f);
+    }
+    Config c;
+    c.n = 9;
+    c.eval = "net";
+    c.value_net = path;
+    Model m(c);
+    FactoredBelief b(m, 0);
+    auto ev = make_evaluator(m);
+    const double expect = 2.0 * m.num_cells + 0.5;  // uniform prior: every cell entropy = log L
+    CHECK(ev && std::abs(ev->value(b) - expect) < 1e-4, "net value %g expected %g", ev ? ev->value(b) : 0.0, expect);
+    std::remove(path.c_str());
+}
+
+static void test_search_extensions() {
+    std::printf("evaluators + search extensions run\n");
+    for (std::string ev : {"none", "heuristic"}) {
+        Config c;
+        c.n = 10;
+        c.horizon = 10;
+        c.eval = ev;
+        c.rh_quiesce = 0.1;
+        c.rh_prune = 1.0;
+        Episode a(c, "rbpf", "rh", 3);
+        a.run();
+        CHECK(a.log().back().hamming < a.log().front().hamming, "rh/%s learned nothing", ev.c_str());
+        c.rh_time_ms = 20;
+        Episode t(c, "rbpf", "rh", 3);
+        t.run();
+        CHECK(t.log().size() == 11, "time-budgeted rh did not finish");
+    }
+}
+
 int main() {
     test_model();
     test_known_position_agreement();
     test_rbpf_vs_exact();
     test_policies_and_episode();
     test_lawnmower_coverage();
+    test_value_net_file();
+    test_search_extensions();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

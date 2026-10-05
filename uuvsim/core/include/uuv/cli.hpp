@@ -46,6 +46,12 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "pw_alpha") return D(c.pw_alpha);
     if (key == "rollout_eps") return D(c.rollout_eps);
     if (key == "threads") return I(c.threads);
+    if (key == "rh_time_ms") return I(c.rh_time_ms);
+    if (key == "rh_quiesce") return D(c.rh_quiesce);
+    if (key == "rh_prune") return D(c.rh_prune);
+    if (key == "eval") { c.eval = val; return true; }
+    if (key == "value_net") { c.value_net = val; c.eval = "net"; return true; }
+    if (key == "heur_scale") return D(c.heur_scale);
     return false;
 }
 

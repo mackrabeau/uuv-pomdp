@@ -59,7 +59,7 @@ struct Snapshot {
     bool valid = false;
     std::string error;
     int n = 0, L = 3, t = 0, horizon = 0, true_pos = 0, last_action = -1, fallbacks = 0, particles_k = 0;
-    std::string policy, filter;
+    std::string policy, filter, eval;
     bool known = false;
     uint64_t seed = 0;
     std::vector<int8_t> map;
@@ -104,6 +104,7 @@ void publish(Shared& sh, const uuv::Episode& ep, Snapshot& s) {
     s.policy = ep.policy().name();
     s.filter = ep.belief().name();
     s.known = m.cfg().known_position;
+    s.eval = m.cfg().eval;
     s.particles_k = m.cfg().particles;
     s.seed = ep.seed();
     s.footprint.clear();
@@ -465,7 +466,8 @@ int main(int argc, char** argv) {
             const char* state = s.t >= s.horizon ? "done" : (sh.playing ? "playing" : "paused");
             DrawText(state, (int)(x + w - MeasureText(state, 14)), (int)y + 5, 14, sh.playing ? kGood : kText2);
             y += 34;
-            std::snprintf(buf, sizeof buf, "policy  %s", s.policy.c_str());
+            std::snprintf(buf, sizeof buf, "policy  %s%s%s", s.policy.c_str(), s.eval == "none" ? "" : " + ",
+                          s.eval == "none" ? "" : s.eval.c_str());
             DrawText(buf, (int)x, (int)y, 16, kText);
             y += 22;
             if (s.filter == "rbpf")

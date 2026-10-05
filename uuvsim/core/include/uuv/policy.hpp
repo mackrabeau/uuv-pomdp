@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "uuv/belief.hpp"
+#include "uuv/evaluator.hpp"
 
 namespace uuv {
 

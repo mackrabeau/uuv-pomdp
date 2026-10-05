@@ -48,6 +48,17 @@ struct Config {
     double rollout_eps = 0.2;  // rollout: random action probability
     int threads = 1;         // MCTS root-parallel trees
 
+    // ==== search extensions (receding horizon) ====
+    int rh_time_ms = 0;        // >0: iterative deepening until this budget
+    double rh_quiesce = 0.0;   // >0: extend a leaf one ply if H(pos) exceeds this
+    double rh_prune = 0.0;     // >0: below the root, skip actions whose expected
+                               //     safety cost exceeds the best by this margin
+
+    // ==== leaf evaluation ====
+    std::string eval = "none";  // none | heuristic | net
+    std::string value_net;      // weights file for eval = "net"
+    double heur_scale = 0.05;   // heuristic: fraction of remaining uncertainty credited
+
     std::vector<double> prior() const;
     void validate() const;   // throws std::invalid_argument
 };

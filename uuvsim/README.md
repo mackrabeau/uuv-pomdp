@@ -35,6 +35,19 @@ a quantized belief-MDP offline. Both grow exponentially in n. Here:
 
   Planners work on the factored projection of the current belief, which is
   cheap to copy inside the search tree.
+* **Leaf evaluation** (`--eval none|heuristic|net`). Where the search stops,
+  the planners add V(π), an estimate of the optimal cost-to-go:
+  * `heuristic`: hand-written. Remaining uncertainty outside the sensor's
+    reach, discounted by travel time.
+  * `net`: a learned CNN trained by `scripts/train_value.py` (fitted value
+    iteration with n-step targets and 8-fold square-symmetry augmentation).
+    It is fully convolutional with a sum over cells, so one weights file
+    serves every grid size.
+* **Search extensions for receding horizon:**
+  * actions that are identical at a wall are searched once
+  * `rh_prune`: drops clearly unsafe actions below the root
+  * `rh_quiesce`: extends a leaf one ply while the position belief is noisy
+  * `rh_time_ms`: iterative deepening under a time budget
 
 ## Build: Windows (Visual Studio 2022 or Build Tools with "Desktop development with C++")
 
@@ -71,6 +84,9 @@ python uuvsim/scripts/policy_comparison.py --episodes 16
 python uuvsim/scripts/policy_comparison.py --info both --wandb
 python uuvsim/scripts/compare_filters.py                # approximation error vs exact
 python uuvsim/scripts/validate_legacy.py                # C++ exact == legacy Python filter
+pip install torch                                       # for the learned evaluator
+python uuvsim/scripts/train_value.py --wandb            # writes models/value_latest.bin
+python uuvsim/scripts/policy_comparison.py --policies rh --set eval=net value_net=models/value_latest.bin rh_depth=1
 ```
 
 ```python
@@ -92,6 +108,7 @@ run per policy grouped as one experiment. `--set key=value` overrides any
 ```
 uuv_viz [--policy mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
         [--seed 1] [--speed 8] [--n 30 --slip 0.2 --mcts_sims 1600 ...]
+        [--value_net models/value_latest.bin --rh_depth 1]   # learned evaluator
 ```
 
 | key | action |

@@ -162,6 +162,12 @@ double FactoredBelief::info(InfoMeasure im) const {
     return h + sumH_;
 }
 
+double FactoredBelief::pos_entropy() const {
+    double h = 0;
+    for (int p : support_) h -= xlogx(pos_[p]);
+    return h;
+}
+
 int FactoredBelief::map_position() const {
     int best = support_.empty() ? 0 : support_[0];
     for (int p : support_)

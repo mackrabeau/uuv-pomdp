@@ -1,6 +1,7 @@
 #include "uuv/policy.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <limits>
@@ -71,25 +72,77 @@ private:
 
 class RecedingHorizonPolicy final : public Policy {
 public:
-    RecedingHorizonPolicy(const Model& m, int depth, const char* nm) : m_(m), depth_(depth), name_(nm) {}
+    RecedingHorizonPolicy(const Model& m, int depth, const char* nm)
+        : m_(m), depth_(depth), name_(nm), eval_(make_evaluator(m)) {}
 
     int act(const Belief& b, Rng& rng) override {
+        const Config& c = m_.cfg();
         const FactoredBelief fb = to_factored(m_, b);
+        const uint64_t seed = rng.next();
         int best = 0;
-        value(fb, depth_, rng.next(), &best, rng);
+        if (c.rh_time_ms <= 0 || depth_ == 1) {
+            value(fb, depth_, seed, &best, rng, true, false);
+            return best;
+        }
+        // iterative deepening: go one ply deeper while the predicted cost of
+        // the next depth (last depth x observed branching) fits the budget
+        using clk = std::chrono::steady_clock;
+        const auto t0 = clk::now();
+        double prev_ms = 0;
+        for (int d = 1; d <= 8; ++d) {
+            const auto t1 = clk::now();
+            int a = 0;
+            value(fb, d, seed, &a, rng, true, false);
+            best = a;
+            const double el = std::chrono::duration<double, std::milli>(clk::now() - t1).count();
+            const double total = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+            const double branch = prev_ms > 0 ? el / prev_ms : double(Model::num_actions * c.rh_samples);
+            prev_ms = std::max(el, 1e-3);
+            if (total + el * branch > c.rh_time_ms) break;
+        }
         return best;
     }
     const char* name() const override { return name_; }
 
 private:
     // V_d(pi) = min_u [ c_safe(pi,u) + mean_s( lambda (I(pi_s) - I(pi)) + beta V_{d-1}(pi_s) ) ]
-    // with pi_s = F(pi, y_s, u), y_s ~ G(.|pi,u). Sample seeds are shared
-    // across actions (common random numbers) to sharpen comparisons.
-    double value(const FactoredBelief& b, int d, uint64_t seed, int* best_a, Rng& tie) const {
+    // with pi_s = F(pi, y_s, u), y_s ~ G(.|pi,u), and V_0 = leaf evaluator.
+    // Sample seeds are shared across actions (common random numbers).
+    //  * actions with identical outcomes (clipped at a wall) are searched once
+    //  * below the root, clearly unsafe actions can be pruned (rh_prune)
+    //  * a leaf whose position belief is still "noisy" is extended one ply
+    //    (quiescence, rh_quiesce)
+    double value(const FactoredBelief& b, int d, uint64_t seed, int* best_a, Rng& tie, bool root,
+                 bool extended) const {
         const Config& c = m_.cfg();
+        constexpr int A = Model::num_actions;
         const double Ib = b.info(c.info);
-        double q[Model::num_actions];
-        for (int a = 0; a < Model::num_actions; ++a) {
+
+        int rep[A];
+        for (int a = 0; a < A; ++a) {
+            rep[a] = a;
+            for (int a2 = 0; a2 < a && rep[a] == a; ++a2) {
+                if (rep[a2] != a2) continue;
+                bool same = true;
+                for (int p : b.support())
+                    if (m_.tau(p, a) != m_.tau(p, a2)) {
+                        same = false;
+                        break;
+                    }
+                if (same) rep[a] = a2;
+            }
+        }
+        double safe[A], q[A];
+        double min_safe = std::numeric_limits<double>::infinity();
+        for (int a = 0; a < A; ++a)
+            if (rep[a] == a) min_safe = std::min(min_safe, safe[a] = b.safety(a));
+
+        for (int a = 0; a < A; ++a) {
+            if (rep[a] != a) continue;
+            if (!root && c.rh_prune > 0 && safe[a] > min_safe + c.rh_prune) {
+                q[a] = std::numeric_limits<double>::infinity();
+                continue;
+            }
             double acc = 0;
             for (int s = 0; s < c.rh_samples; ++s) {
                 Rng r(hash_seed(seed, s));
@@ -97,12 +150,19 @@ private:
                 FactoredBelief nb = b;
                 nb.update(a, y, r);
                 double v = c.lambda_exp * (nb.info(c.info) - Ib);
-                if (d > 1) v += c.beta * value(nb, d - 1, hash_seed(seed, 7919 + s), nullptr, tie);
+                const uint64_t child = hash_seed(seed, 7919 + s);
+                if (d > 1)
+                    v += c.beta * value(nb, d - 1, child, nullptr, tie, false, extended);
+                else if (c.rh_quiesce > 0 && !extended && nb.pos_entropy() > c.rh_quiesce)
+                    v += c.beta * value(nb, 1, child, nullptr, tie, false, true);
+                else if (eval_)
+                    v += c.beta * eval_->value(nb);
                 acc += v;
             }
-            q[a] = b.safety(a) + acc / c.rh_samples;
+            q[a] = safe[a] + acc / c.rh_samples;
         }
-        const int a = argmin_ties(q, Model::num_actions, tie);
+        for (int a = 0; a < A; ++a) q[a] = q[rep[a]];
+        const int a = argmin_ties(q, A, tie);
         if (best_a) *best_a = a;
         return q[a];
     }
@@ -110,13 +170,15 @@ private:
     const Model& m_;
     int depth_;
     const char* name_;
+    std::shared_ptr<const Evaluator> eval_;
 };
 
 // ----------------------------------------------------------------------
 
 class MctsTree {
 public:
-    MctsTree(const Model& m, FactoredBelief root) : m_(m), c_(m.cfg()) {
+    MctsTree(const Model& m, FactoredBelief root, std::shared_ptr<const Evaluator> ev)
+        : m_(m), c_(m.cfg()), eval_(std::move(ev)) {
         const double I = root.info(c_.info);
         nodes_.emplace_back(std::move(root), I);
     }
@@ -180,11 +242,12 @@ private:
             total += disc * cost;
             disc *= c_.beta;
         }
+        if (eval_) total += disc * eval_->value(b);  // beta^depth V(leaf)
         return total;
     }
 
     double simulate(int idx, int depth, Rng& rng) {
-        if (depth == 0) return 0.0;
+        if (depth == 0) return eval_ ? eval_->value(nodes_[idx].b) : 0.0;
         BNode& nd = nodes_[idx];  // deque: references survive emplace_back
         const int a = select(nd, rng);
         ANode& an = nd.act[a];
@@ -217,12 +280,13 @@ private:
 
     const Model& m_;
     const Config& c_;
+    std::shared_ptr<const Evaluator> eval_;
     std::deque<BNode> nodes_;
 };
 
 class MctsPolicy final : public Policy {
 public:
-    explicit MctsPolicy(const Model& m) : m_(m) {}
+    explicit MctsPolicy(const Model& m) : m_(m), eval_(make_evaluator(m)) {}
 
     int act(const Belief& b, Rng& rng) override {
         const Config& c = m_.cfg();
@@ -234,7 +298,7 @@ public:
         auto work = [&](int t) {
             const int sims = c.mcts_sims / T + (t < c.mcts_sims % T ? 1 : 0);
             Rng r(seeds[t]);
-            MctsTree tree(m_, root);
+            MctsTree tree(m_, root, eval_);
             tree.run(sims, r);
             tree.root_stats(&N[t * Model::num_actions], &Q[t * Model::num_actions]);
         };
@@ -263,6 +327,7 @@ public:
 
 private:
     const Model& m_;
+    std::shared_ptr<const Evaluator> eval_;
 };
 
 }  // namespace

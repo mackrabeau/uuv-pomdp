@@ -71,6 +71,7 @@ public:
 
     // planner helpers (cached / incremental, so cheap in tree search)
     double info(InfoMeasure im) const;
+    double pos_entropy() const;
     double cell_entropy(int k) const { return H_[k]; }
     const std::vector<int>& support() const { return support_; }
     int map_position() const;                 // argmax of the position marginal

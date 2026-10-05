@@ -10,12 +10,14 @@
 """
 
 from ._core import (  # noqa: F401
+    FEATURE_CHANNELS,
     Belief,
     Config,
     Episode,
     InfoMeasure,
     Model,
     exact_state_count,
+    net_forward,
     policy_kinds,
     run_batch,
 )
