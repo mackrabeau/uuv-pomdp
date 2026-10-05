@@ -85,8 +85,8 @@ python uuvsim/scripts/policy_comparison.py --info both --wandb
 python uuvsim/scripts/compare_filters.py                # approximation error vs exact
 python uuvsim/scripts/validate_legacy.py                # C++ exact == legacy Python filter
 pip install torch                                       # for the learned evaluator
-python uuvsim/scripts/train_value.py --wandb            # writes models/value_latest.bin
-python uuvsim/scripts/policy_comparison.py --policies rh --set eval=net value_net=models/value_latest.bin rh_depth=1
+python uuvsim/scripts/train_value.py --wandb            # writes models/value_best.bin
+python uuvsim/scripts/policy_comparison.py --policies rh --set eval=net value_net=models/value_best.bin rh_depth=1
 ```
 
 ```python
@@ -108,7 +108,7 @@ run per policy grouped as one experiment. `--set key=value` overrides any
 ```
 uuv_viz [--policy mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
         [--seed 1] [--speed 8] [--n 30 --slip 0.2 --mcts_sims 1600 ...]
-        [--value_net models/value_latest.bin --rh_depth 1]   # learned evaluator
+        [--value_net models/value_best.bin --rh_depth 1]   # learned evaluator
 ```
 
 | key | action |

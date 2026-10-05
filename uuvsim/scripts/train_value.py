@@ -4,10 +4,14 @@ Loop (approximate policy iteration, AlphaZero/TD-Gammon flavoured):
   1. play episodes with the receding-horizon planner, using the current
      V_theta at its leaves (iteration 0: no evaluator)
   2. regress V_theta(pi_t) onto n-step bootstrapped targets
-         G_t = sum_{k<n} beta^k c_{t+k} + beta^n V_theta(pi_{t+n})
-     where c is the paper's stage cost; targets are recomputed with the
-     current net every epoch
-  3. export the weights for the C++ planners and evaluate
+         G_t = sum_{k<n} beta^k c_{t+k} + beta^n V_target(pi_{t+n})
+     where c is the paper's stage cost and V_target is the net frozen at
+     the start of the iteration (target network)
+  3. export the weights and evaluate against the current best net on fixed
+     seeds; the candidate replaces it for play only if it wins (gating)
+
+Stabilisers against the planner exploiting value errors: target network,
+gating, and a fraction of episodes played without any evaluator.
 
 V_theta approximates the optimal value function whose existence and
 continuity on Pi is Theorem 2.2. Training data is augmented with the 8
@@ -25,9 +29,11 @@ the C++ core on CPU threads.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import random
+import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -54,7 +60,8 @@ def play(args, net_path, it, pool):
     eps = []
     for e in range(args.episodes):
         n = rng.choice(args.sizes)
-        cfg = make_config(args, n, net_path)
+        plain = rng.random() < args.mix_plain
+        cfg = make_config(args, n, None if plain else net_path)
         cfg.p0 = rng.randrange(n * n)  # varied starts -> more diverse beliefs
         eps.append(uuvsim.Episode(cfg, "rbpf", "rh", seed=10_000 * (it + 1) + e))
     feats = [[e.features().astype(np.float16)] for e in eps]
@@ -92,13 +99,12 @@ def nstep_targets(model, ep, nstep, beta, device):
 
 # ---------------------------------------------------------------- training
 
-def fit(model, buffer, args, device, opt):
+def fit(model, target_model, buffer, args, device, opt):
+    target_model.eval()
+    targets = [nstep_targets(target_model, ep, args.nstep, args.beta, device) for ep in buffer]
     model.train()
     losses = []
     for epoch in range(args.epochs):
-        model.eval()
-        targets = [nstep_targets(model, ep, args.nstep, args.beta, device) for ep in buffer]
-        model.train()
         # minibatches must share a grid size
         by_n = {}
         for ei, ep in enumerate(buffer):
@@ -124,13 +130,13 @@ def fit(model, buffer, args, device, opt):
     return losses
 
 
-def evaluate(args, net_path, pool):
-    """rh + net (depth eval_depth) vs. the best plain planner (rh depth
-    eval_depth_none, no evaluator), same seeds, at each eval size."""
+def evaluate(args, runs, seed_base=900_000):
+    """runs: [(name, net_path or None, rh_depth)] -> metrics on fixed seeds
+    (same maps and noise for every run) at each eval size."""
     res = {}
     for n in args.eval_sizes:
-        seeds = [900_000 + s for s in range(args.eval_episodes)]
-        for name, path, depth in (("none", None, args.eval_depth_none), ("net", net_path, args.eval_depth)):
+        seeds = [seed_base + s for s in range(args.eval_episodes)]
+        for name, path, depth in runs:
             cfg = make_config(args, n, path, horizon=args.eval_horizon)
             cfg.rh_depth = depth
             logs = uuvsim.run_batch(cfg, "rbpf", "rh", seeds, threads=args.threads)
@@ -154,7 +160,8 @@ def main():
     ap.add_argument("--rh-samples", type=int, default=6)
     ap.add_argument("--beta", type=float, default=0.98, help="must match Config.beta")
     ap.add_argument("--nstep", type=int, default=20)
-    ap.add_argument("--keep-iters", type=int, default=2, help="replay buffer: last k iterations")
+    ap.add_argument("--keep-iters", type=int, default=4, help="replay buffer: last k iterations")
+    ap.add_argument("--mix-plain", type=float, default=0.25, help="fraction of episodes played without the net")
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -186,40 +193,63 @@ def main():
 
     print(f"device={device}  params={sum(p.numel() for p in model.parameters())}")
     history, iters_data = [], []
-    net_path = None
+    best_path, best_score = None, None  # gated net used for play
+    gate_n = args.eval_sizes[0]
     with ThreadPoolExecutor(max_workers=args.threads) as pool:
+        base = evaluate(args, [("none", None, args.eval_depth_none)])
+        print("baseline (rh depth %d, no evaluator): " % args.eval_depth_none
+              + "  ".join(f"n{n} {base[f'n{n}/none/disc_cost']:.1f}" for n in args.eval_sizes))
         for it in range(args.iters):
             t0 = time.time()
-            data = play(args, net_path, it, pool)
+            data = play(args, best_path, it, pool)
             t_play = time.time() - t0
             iters_data = (iters_data + [data])[-args.keep_iters:]
             buffer = [ep for d in iters_data for ep in d]
             t0 = time.time()
-            losses = fit(model, buffer, args, device, opt)
+            target_model = copy.deepcopy(model)
+            losses = fit(model, target_model, buffer, args, device, opt)
             t_fit = time.time() - t0
             # unique file per iteration (the C++ side caches nets by path)
-            net_path = os.path.abspath(os.path.join(args.out, f"value_it{it}.bin"))
-            export(model, net_path)
-            export(model, os.path.join(args.out, "value_latest.bin"))
+            cand = os.path.abspath(os.path.join(args.out, f"value_it{it}.bin"))
+            export(model, cand)
             model.to(device)
             t0 = time.time()
-            ev = evaluate(args, net_path, pool)
+            ev = evaluate(args, [("net", cand, args.eval_depth)])
             t_eval = time.time() - t0
-            rec = {"iter": it, "loss": losses[-1], "play_disc_cost": float(np.mean([e["disc_cost"] for e in data])),
-                   "play_hamming": float(np.mean([e["hamming"] for e in data])), **ev,
+            score = ev[f"n{gate_n}/net/disc_cost"]
+            accepted = best_score is None or score < best_score
+            if accepted:
+                best_path, best_score = cand, score
+                shutil.copyfile(cand, os.path.join(args.out, "value_best.bin"))
+            rec = {"iter": it, "loss": losses[-1], "accepted": accepted, "best_score": best_score,
+                   "play_disc_cost": float(np.mean([e["disc_cost"] for e in data])), **base, **ev,
                    "t_play": t_play, "t_fit": t_fit, "t_eval": t_eval}
             history.append(rec)
-            evs = "  ".join(f"n{n}: none {ev[f'n{n}/none/disc_cost']:.1f} -> net {ev[f'n{n}/net/disc_cost']:.1f}"
+            evs = "  ".join(f"n{n}: none {base[f'n{n}/none/disc_cost']:.1f} net {ev[f'n{n}/net/disc_cost']:.1f}"
                             for n in args.eval_sizes)
-            print(f"iter {it}: loss {losses[0]:.4f}->{losses[-1]:.4f}  play cost {rec['play_disc_cost']:.1f}  "
-                  f"| eval disc_cost {evs}  | {t_play:.0f}s play {t_fit:.0f}s fit {t_eval:.0f}s eval")
+            print(f"iter {it}: loss {losses[0]:.3f}->{losses[-1]:.3f}  play {rec['play_disc_cost']:.1f} | {evs} | "
+                  f"{'ACCEPT' if accepted else 'reject'} (best {best_score:.1f}) | "
+                  f"{t_play:.0f}s play {t_fit:.0f}s fit {t_eval:.0f}s eval")
             if wb is not None:
                 wb.log(rec, step=it)
             with open(os.path.join(args.out, "history.json"), "w") as fh:
                 json.dump({"args": vars(args), "history": history}, fh, indent=2)
+        # gating picked the best net on the eval seeds; report on fresh seeds
+        if best_path:
+            test = evaluate(args, [("none", None, args.eval_depth_none), ("net", best_path, args.eval_depth)],
+                            seed_base=500_000)
+            print("held-out test (fresh seeds): " + "  ".join(
+                f"n{n}: none {test[f'n{n}/none/disc_cost']:.1f} net {test[f'n{n}/net/disc_cost']:.1f}"
+                f" (hamming {test[f'n{n}/none/hamming']:.1f} -> {test[f'n{n}/net/hamming']:.1f},"
+                f" mines {test[f'n{n}/none/mine_exposure']:.1f} -> {test[f'n{n}/net/mine_exposure']:.1f})"
+                for n in args.eval_sizes))
+            with open(os.path.join(args.out, "heldout.json"), "w") as fh:
+                json.dump(test, fh, indent=2)
+            if wb is not None:
+                wb.summary.update({f"heldout/{k}": v for k, v in test.items()})
     if wb is not None:
         wb.finish()
-    print(f"final weights: {os.path.join(args.out, 'value_latest.bin')}")
+    print(f"best weights: {os.path.join(args.out, 'value_best.bin')}")
 
 
 if __name__ == "__main__":
