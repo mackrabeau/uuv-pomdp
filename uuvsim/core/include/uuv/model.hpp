@@ -1,0 +1,88 @@
+#pragma once
+// The POMDP model (paper Sec. 2): grid, actions, transition kernel T,
+// sensor offsets Delta(p), confusion model rho, safety geometry.
+//
+// Conventions match the legacy Python (state_space.py):
+//   * cell index k = i*n + j, positions are cells
+//   * actions (di, dj) in the order [(x, y) for x in (0,1,-1) for y in (0,1,-1)]
+//   * an observation is a vector over all sensor offsets (fixed order),
+//     -1 where the offset is out of bounds. Readings are relative to the
+//     TRUE position, which the agent does not know.
+
+#include <cstdint>
+#include <vector>
+
+#include "uuv/config.hpp"
+#include "uuv/rng.hpp"
+
+namespace uuv {
+
+struct Action { int di, dj; };
+struct Offset { int di, dj; double dist; };
+struct FootEntry { int off; int cell; };   // offset index -> absolute cell
+struct Trans { int pos; double prob; };
+
+struct Obs {
+    std::vector<int8_t> y;  // reading per offset, -1 = no reading
+    uint64_t mask = 0;      // bit o set iff offset o produced a reading
+    int pos_hint = -1;      // true position (known_position mode only)
+};
+
+class Model {
+public:
+    explicit Model(const Config& cfg);
+
+    const Config& cfg() const { return cfg_; }
+
+    int n, r, L, num_cells, obs_len;
+    static constexpr int num_actions = 9;
+
+    const std::vector<Action>& actions() const { return actions_; }
+    const std::vector<Offset>& offsets() const { return offsets_; }
+    const std::vector<double>& prior() const { return prior_; }
+
+    int cell(int i, int j) const { return i * n + j; }
+    int row(int k) const { return k / n; }
+    int col(int k) const { return k % n; }
+    int action_index(int di, int dj) const;
+
+    // tau(p, u): intended cell after boundary clipping
+    int tau(int pos, int a) const;
+
+    // P(p' | p, u), sparse (center + in-bounds neighbours, zero entries dropped)
+    const std::vector<Trans>& trans(int pos, int a) const { return trans_[pos * num_actions + a]; }
+
+    // in-bounds sensor offsets for a position, and their bitmask
+    const std::vector<FootEntry>& footprint(int pos) const { return foot_[pos]; }
+    uint64_t mask(int pos) const { return mask_[pos]; }
+
+    // rho_delta(obs | true) for offset index `off`
+    double rho(int off, int true_l, int obs_l) const { return rho_[(off * L + true_l) * L + obs_l]; }
+    const double* rho_row(int off, int true_l) const { return &rho_[(off * L + true_l) * L]; }
+
+    // cells k with ||p' - k|| <= d_min (safety cost geometry)
+    const std::vector<int>& prox(int pos) const { return prox_[pos]; }
+    double lambda(int l) const { return lambda_[l]; }
+
+    // sampling the true system
+    std::vector<int8_t> sample_map(Rng& rng) const;
+    int sample_next(int pos, int a, Rng& rng) const;
+    Obs sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng) const;
+
+    // label at cell k is a hazard of weight lambda; sum over prox(p)
+    double hazard_at(const std::vector<int8_t>& map, int pos) const;
+
+private:
+    Config cfg_;
+    std::vector<double> prior_;
+    std::vector<Action> actions_;
+    std::vector<Offset> offsets_;
+    std::vector<double> rho_;
+    std::vector<std::vector<Trans>> trans_;
+    std::vector<std::vector<FootEntry>> foot_;
+    std::vector<uint64_t> mask_;
+    std::vector<std::vector<int>> prox_;
+    std::vector<double> lambda_;
+};
+
+}  // namespace uuv

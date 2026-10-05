@@ -1,0 +1,147 @@
+#pragma once
+// Belief filters F(pi, y, u) (paper eq. 9) over x = (M, p).
+//
+//   ExactBelief    full joint over L^(n^2) maps x n^2 positions. Ground truth,
+//                  only feasible for tiny grids (n <= 3).
+//   FactoredBelief position marginal x independent per-cell label marginals,
+//                  updated by assumed-density filtering (Bayes update, then
+//                  projection back onto the factored family). Exact when the
+//                  position is known; otherwise ignores position-map coupling.
+//   RBPFBelief     Rao-Blackwellized particle filter: K position-trajectory
+//                  particles, each with an exact per-cell map posterior given
+//                  its trajectory (given the path, cells are independent, so
+//                  this is exact as K -> infinity). Optimal proposal over the
+//                  <= 9 successor cells.
+//
+// All filters expose the position marginal (n^2) and per-cell label
+// marginals (n^2 * L, cell-major), which is what costs, metrics, planners
+// and the viewer consume.
+
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "uuv/model.hpp"
+
+namespace uuv {
+
+class Belief {
+public:
+    virtual ~Belief() = default;
+    virtual std::unique_ptr<Belief> clone() const = 0;
+    virtual void update(int a, const Obs& y, Rng& rng) = 0;
+    virtual const std::vector<double>& pos_marginal() const = 0;
+    virtual const std::vector<double>& cell_marginals() const = 0;
+    virtual const char* name() const = 0;
+    // weighted position hypotheses (particles for the RBPF, support otherwise)
+    virtual void particles(std::vector<std::pair<int, double>>& out) const;
+    // number of updates where no hypothesis explained y (soft fallback used)
+    int fallbacks() const { return fallbacks_; }
+
+protected:
+    int fallbacks_ = 0;
+};
+
+// kind: "exact" | "factored" | "rbpf"
+std::unique_ptr<Belief> make_belief(const std::string& kind, const Model& m, int p0);
+
+// ---- information measures I(pi) on the marginals ----
+double info_measure(const std::vector<double>& pos, const std::vector<double>& cells, int L, InfoMeasure im);
+double shannon_pos(const std::vector<double>& pos);
+double shannon_cells(const std::vector<double>& cells, int L);
+double rao_cells(const std::vector<double>& cells, int L);
+
+// ---- safety cost c_safe(pi, u) (paper eq. 20) on the marginals ----
+double safety_cost(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells, int a);
+
+// ------------------------------------------------------------------------
+
+class FactoredBelief final : public Belief {
+public:
+    FactoredBelief(const Model& m, int p0);
+    FactoredBelief(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells);
+
+    std::unique_ptr<Belief> clone() const override { return std::make_unique<FactoredBelief>(*this); }
+    void update(int a, const Obs& y, Rng& rng) override;
+    const std::vector<double>& pos_marginal() const override { return pos_; }
+    const std::vector<double>& cell_marginals() const override { return cells_; }
+    const char* name() const override { return "factored"; }
+    void particles(std::vector<std::pair<int, double>>& out) const override;
+
+    // planner helpers (cached / incremental, so cheap in tree search)
+    double info(InfoMeasure im) const;
+    double cell_entropy(int k) const { return H_[k]; }
+    const std::vector<int>& support() const { return support_; }
+    int map_position() const;                 // argmax of the position marginal
+    double safety(int a) const;               // c_safe(pi, a)
+    Obs sample_observation(int a, Rng& rng) const;  // y ~ G(. | pi, a)
+    const Model& model() const { return *m_; }
+
+private:
+    void init_caches();
+    double likelihood(int q, const Obs& y, bool ignore_mask) const;
+
+    const Model* m_;
+    std::vector<double> pos_, cells_;
+    std::vector<double> H_, G_;  // per-cell Shannon entropy and Rao term
+    double sumH_ = 0, sumG_ = 0;
+    std::vector<int> support_;
+};
+
+class ExactBelief final : public Belief {
+public:
+    ExactBelief(const Model& m, int p0);
+
+    std::unique_ptr<Belief> clone() const override { return std::make_unique<ExactBelief>(*this); }
+    void update(int a, const Obs& y, Rng& rng) override;
+    const std::vector<double>& pos_marginal() const override { return pos_; }
+    const std::vector<double>& cell_marginals() const override { return cells_; }
+    const char* name() const override { return "exact"; }
+
+    // joint belief B[map * n^2 + pos], maps in base-L with cell 0 most significant
+    const std::vector<double>& joint() const { return B_; }
+    int num_maps() const { return num_maps_; }
+
+    static long long state_count(const Model& m);  // L^(n^2) * n^2 (or -1 on overflow)
+
+private:
+    void marginals();
+
+    const Model* m_;
+    int num_maps_;
+    std::vector<int8_t> maps_;  // num_maps x n^2
+    std::vector<double> B_, pos_, cells_;
+};
+
+class RBPFBelief final : public Belief {
+public:
+    RBPFBelief(const Model& m, int p0, int K);
+
+    std::unique_ptr<Belief> clone() const override { return std::make_unique<RBPFBelief>(*this); }
+    void update(int a, const Obs& y, Rng& rng) override;
+    const std::vector<double>& pos_marginal() const override;
+    const std::vector<double>& cell_marginals() const override;
+    const char* name() const override { return "rbpf"; }
+    void particles(std::vector<std::pair<int, double>>& out) const override;
+
+    int num_particles() const { return K_; }
+    double ess() const;
+    int resamples() const { return resamples_; }
+
+private:
+    double likelihood(int i, int q, const Obs& y, bool ignore_mask) const;
+    void compute_marginals() const;
+
+    const Model* m_;
+    int K_;
+    std::vector<int> pos_;
+    std::vector<double> w_;
+    std::vector<double> maps_;  // K x n^2 x L
+    int resamples_ = 0;
+
+    mutable bool dirty_ = true;
+    mutable std::vector<double> mpos_, mcells_;
+};
+
+}  // namespace uuv

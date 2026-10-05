@@ -1,0 +1,27 @@
+"""uuvsim -- UUV mine-countermeasures POMDP simulator (C++ core + Python tools).
+
+    import uuvsim
+    cfg = uuvsim.Config(n=20, r=2, slip=0.1)
+    ep = uuvsim.Episode(cfg, filter="rbpf", policy="mcts", seed=1)
+    ep.run()
+    log = ep.log()            # dict of numpy arrays over t = 0..T
+
+    logs = uuvsim.run_batch(cfg, "rbpf", "rh", seeds=range(16), threads=4)
+"""
+
+from ._core import (  # noqa: F401
+    Belief,
+    Config,
+    Episode,
+    InfoMeasure,
+    Model,
+    exact_state_count,
+    policy_kinds,
+    run_batch,
+)
+
+METRICS = (
+    "hamming", "msee_pos", "p_true_pos", "map_accuracy", "H_fact", "H_pos", "rao",
+    "c_safe", "c_exp", "cost", "disc_cost", "mine_exposure", "obj_exposure",
+    "plan_ms", "filter_ms",
+)

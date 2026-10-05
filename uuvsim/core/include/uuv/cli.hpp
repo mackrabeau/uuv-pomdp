@@ -1,0 +1,52 @@
+#pragma once
+// "--key value" command-line overrides for Config, shared by uuv_viz and
+// uuv_bench. Keys match the Config field names (e.g. --n 20 --slip 0.1
+// --info rao --known_position 1).
+
+#include <cstdlib>
+#include <stdexcept>
+#include <string>
+
+#include "uuv/config.hpp"
+
+namespace uuv {
+
+// Returns true if `key` names a Config field (and applies `val`).
+inline bool apply_config_arg(Config& c, const std::string& key, const std::string& val) {
+    auto I = [&](int& f) { f = std::stoi(val); return true; };
+    auto D = [&](double& f) { f = std::stod(val); return true; };
+    if (key == "n") return I(c.n);
+    if (key == "r") return I(c.r);
+    if (key == "L") return I(c.L);
+    if (key == "slip") return D(c.slip);
+    if (key == "eps") return D(c.eps);
+    if (key == "p0") return I(c.p0);
+    if (key == "known_position") { c.known_position = (val == "1" || val == "true"); return true; }
+    if (key == "d_min") return D(c.d_min);
+    if (key == "lambda_exp") return D(c.lambda_exp);
+    if (key == "lambda_mine") return D(c.lambda_mine);
+    if (key == "lambda_obj") return D(c.lambda_obj);
+    if (key == "beta") return D(c.beta);
+    if (key == "info") {
+        if (val == "shannon") c.info = InfoMeasure::Shannon;
+        else if (val == "rao") c.info = InfoMeasure::Rao;
+        else throw std::invalid_argument("--info must be shannon or rao");
+        return true;
+    }
+    if (key == "horizon") return I(c.horizon);
+    if (key == "particles") return I(c.particles);
+    if (key == "resample_threshold") return D(c.resample_threshold);
+    if (key == "rh_depth") return I(c.rh_depth);
+    if (key == "rh_samples") return I(c.rh_samples);
+    if (key == "mcts_sims") return I(c.mcts_sims);
+    if (key == "mcts_depth") return I(c.mcts_depth);
+    if (key == "rollout_depth") return I(c.rollout_depth);
+    if (key == "ucb_c") return D(c.ucb_c);
+    if (key == "pw_k") return D(c.pw_k);
+    if (key == "pw_alpha") return D(c.pw_alpha);
+    if (key == "rollout_eps") return D(c.rollout_eps);
+    if (key == "threads") return I(c.threads);
+    return false;
+}
+
+}  // namespace uuv

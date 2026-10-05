@@ -1,0 +1,150 @@
+#include "uuv/episode.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <exception>
+#include <mutex>
+#include <thread>
+
+namespace uuv {
+
+namespace {
+
+double ms_since(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+enum Stream : uint64_t { kMap = 1, kEnv = 2, kFilter = 3, kPolicy = 4 };
+
+}  // namespace
+
+Episode::Episode(const Config& cfg, const std::string& filter, const std::string& policy, uint64_t seed)
+    : model_(cfg),
+      seed_(seed),
+      filter_rng_(hash_seed(seed, kFilter)),
+      policy_rng_(hash_seed(seed, kPolicy)) {
+    belief_ = make_belief(filter, model_, cfg.p0);
+    policy_ = make_policy(policy, model_);
+    Rng map_rng(hash_seed(seed, kMap));
+    map_ = model_.sample_map(map_rng);
+    pos_ = cfg.p0;
+    path_.push_back(pos_);
+    I_ = info_measure(belief_->pos_marginal(), belief_->cell_marginals(), model_.L, cfg.info);
+    record(-1, 0, 0, 0, 0);
+}
+
+void Episode::step() {
+    if (done()) return;
+    const Config& c = model_.cfg();
+
+    auto t0 = std::chrono::steady_clock::now();
+    const int a = policy_->act(*belief_, policy_rng_);
+    const double plan_ms = ms_since(t0);
+
+    const double c_safe = safety_cost(model_, belief_->pos_marginal(), belief_->cell_marginals(), a);
+
+    // true system: per-step noise stream depends only on (seed, t)
+    Rng env(hash_seed(hash_seed(seed_, kEnv), (uint64_t)t_));
+    pos_ = model_.sample_next(pos_, a, env);
+    last_obs_ = model_.sample_observation(map_, pos_, env);
+
+    t0 = std::chrono::steady_clock::now();
+    belief_->update(a, last_obs_, filter_rng_);
+    const double filter_ms = ms_since(t0);
+
+    const double I2 = info_measure(belief_->pos_marginal(), belief_->cell_marginals(), model_.L, c.info);
+    const double c_exp = c.lambda_exp * (I2 - I_);
+    I_ = I2;
+
+    ++t_;
+    path_.push_back(pos_);
+    record(a, c_safe, c_exp, plan_ms, filter_ms);
+}
+
+void Episode::run() {
+    while (!done()) step();
+}
+
+void Episode::record(int action, double c_safe, double c_exp, double plan_ms, double filter_ms) {
+    const Model& m = model_;
+    const auto& pos = belief_->pos_marginal();
+    const auto& cells = belief_->cell_marginals();
+    StepRecord r;
+    r.t = t_;
+    r.action = action;
+    r.true_pos = pos_;
+
+    double ham = 0, correct = 0;
+    for (int k = 0; k < m.num_cells; ++k) {
+        const double* b = &cells[k * m.L];
+        ham += 1.0 - b[map_[k]];
+        const int am = int(std::max_element(b, b + m.L) - b);
+        correct += (am == map_[k]);
+    }
+    r.hamming = ham;
+    r.map_accuracy = correct / m.num_cells;
+
+    double msee = 0;
+    for (int p = 0; p < m.num_cells; ++p) {
+        if (pos[p] <= 0) continue;
+        const double di = m.row(p) - m.row(pos_), dj = m.col(p) - m.col(pos_);
+        msee += pos[p] * std::sqrt(di * di + dj * dj);
+    }
+    r.msee_pos = msee;
+    r.p_true_pos = pos[pos_];
+    r.H_pos = shannon_pos(pos);
+    r.H_fact = r.H_pos + shannon_cells(cells, m.L);
+    r.rao = rao_cells(cells, m.L);
+
+    r.c_safe = c_safe;
+    r.c_exp = c_exp;
+    r.cost = c_safe + c_exp;
+    const StepRecord* prev = log_.empty() ? nullptr : &log_.back();
+    r.disc_cost = (prev ? prev->disc_cost : 0.0) + (action >= 0 ? disc_ * r.cost : 0.0);
+    if (action >= 0) disc_ *= m.cfg().beta;
+
+    bool mine = false, obj = false;
+    if (action >= 0) {
+        for (int k : m.prox(pos_)) {
+            mine |= (map_[k] == 1);
+            obj |= (map_[k] == 2);
+        }
+    }
+    r.mine_exposure = (prev ? prev->mine_exposure : 0) + (mine ? 1 : 0);
+    r.obj_exposure = (prev ? prev->obj_exposure : 0) + (obj ? 1 : 0);
+    r.plan_ms = plan_ms;
+    r.filter_ms = filter_ms;
+    log_.push_back(r);
+}
+
+std::vector<std::vector<StepRecord>> run_batch(const Config& cfg, const std::string& filter, const std::string& policy,
+                                               const std::vector<uint64_t>& seeds, int threads) {
+    std::vector<std::vector<StepRecord>> out(seeds.size());
+    std::atomic<size_t> next{0};
+    std::exception_ptr err;
+    std::mutex err_mu;
+    auto work = [&]() {
+        try {
+            for (size_t i = next++; i < seeds.size(); i = next++) {
+                Episode ep(cfg, filter, policy, seeds[i]);
+                ep.run();
+                out[i] = ep.log();
+            }
+        } catch (...) {
+            std::lock_guard<std::mutex> lk(err_mu);
+            if (!err) err = std::current_exception();
+            next = seeds.size();
+        }
+    };
+    threads = std::max(1, std::min<int>(threads, (int)seeds.size()));
+    std::vector<std::thread> pool;
+    for (int t = 1; t < threads; ++t) pool.emplace_back(work);
+    work();
+    for (auto& th : pool) th.join();
+    if (err) std::rethrow_exception(err);
+    return out;
+}
+
+}  // namespace uuv

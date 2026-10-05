@@ -1,0 +1,80 @@
+#pragma once
+// One simulated episode: true map + true vehicle, a belief filter, a policy.
+//
+// Random streams are derived from the episode seed so that different
+// policies/filters run with the same seed see the same true map and the same
+// per-step environment noise (common random numbers for comparisons).
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "uuv/belief.hpp"
+#include "uuv/policy.hpp"
+
+namespace uuv {
+
+struct StepRecord {
+    int t = 0;
+    int action = -1;          // action taken at t-1 -> t (-1 at t=0)
+    int true_pos = 0;
+    // belief quality vs. truth (paper Sec. 4 metrics)
+    double hamming = 0;       // MSEE_map: E[d_H(M, M*)] under cell marginals
+    double msee_pos = 0;      // E[||p - p*||_2] under position marginal
+    double p_true_pos = 0;    // pi^pos(p*)
+    double map_accuracy = 0;  // fraction of cells whose argmax label is correct
+    double H_fact = 0, H_pos = 0, rao = 0;
+    // costs of the step that led here
+    double c_safe = 0;        // expected safety cost c_safe(pi_{t-1}, u)
+    double c_exp = 0;         // realised lambda_exp * (I(pi_t) - I(pi_{t-1}))
+    double cost = 0;          // c_safe + c_exp
+    double disc_cost = 0;     // cumulative sum beta^s cost_s
+    int mine_exposure = 0;    // cumulative steps within d_min of a mine
+    int obj_exposure = 0;     // cumulative steps within d_min of an object
+    double plan_ms = 0, filter_ms = 0;
+};
+
+class Episode {
+public:
+    Episode(const Config& cfg, const std::string& filter, const std::string& policy, uint64_t seed);
+    Episode(const Episode&) = delete;  // filter/policy hold pointers into model_
+    Episode& operator=(const Episode&) = delete;
+
+    void step();
+    void run();  // until horizon
+    bool done() const { return t_ >= model_.cfg().horizon; }
+    int t() const { return t_; }
+
+    const Model& model() const { return model_; }
+    const Belief& belief() const { return *belief_; }
+    const Policy& policy() const { return *policy_; }
+    const std::vector<int8_t>& true_map() const { return map_; }
+    int true_pos() const { return pos_; }
+    const std::vector<int>& path() const { return path_; }
+    const std::vector<StepRecord>& log() const { return log_; }
+    const Obs& last_obs() const { return last_obs_; }
+    uint64_t seed() const { return seed_; }
+
+private:
+    void record(int action, double c_safe, double c_exp, double plan_ms, double filter_ms);
+
+    Model model_;
+    uint64_t seed_;
+    std::unique_ptr<Belief> belief_;
+    std::unique_ptr<Policy> policy_;
+    Rng filter_rng_, policy_rng_;
+    std::vector<int8_t> map_;
+    int pos_;
+    int t_ = 0;
+    double disc_ = 1.0;
+    double I_ = 0;
+    std::vector<int> path_;
+    std::vector<StepRecord> log_;
+    Obs last_obs_;
+};
+
+// Run many episodes on a thread pool (seeds[i] -> result[i]).
+std::vector<std::vector<StepRecord>> run_batch(const Config& cfg, const std::string& filter, const std::string& policy,
+                                               const std::vector<uint64_t>& seeds, int threads);
+
+}  // namespace uuv

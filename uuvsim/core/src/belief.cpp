@@ -1,0 +1,593 @@
+#include "uuv/belief.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace uuv {
+
+namespace {
+
+constexpr double kPrune = 1e-14;  // position mass below this is dropped
+
+inline double xlogx(double p) { return p > 0.0 ? p * std::log(p) : 0.0; }
+
+inline double cell_H(const double* b, int L) {
+    double h = 0;
+    for (int l = 0; l < L; ++l) h -= xlogx(b[l]);
+    return h;
+}
+
+inline double cell_G(const double* b, int L) {
+    double s = 0;
+    for (int l = 0; l < L; ++l) s += b[l] * b[l];
+    return 1.0 - s;
+}
+
+// Per-thread scratch so tree search does not allocate on every update.
+// Invariant: pred/D are all-zero and tmark all-false between uses.
+struct Scratch {
+    std::vector<double> pred, w, D;
+    std::vector<int> supp, touched;
+    std::vector<char> tmark;
+    void ensure(int nc, int L) {
+        if ((int)pred.size() < nc) pred.resize(nc, 0.0);
+        if ((int)tmark.size() < nc) tmark.resize(nc, 0);
+        if ((int)D.size() < nc * L) D.resize(nc * L, 0.0);
+    }
+};
+
+Scratch& scratch(int nc, int L) {
+    thread_local Scratch s;
+    s.ensure(nc, L);
+    return s;
+}
+
+// Bayes update of one cell's label distribution with reading rv at offset o
+inline bool cell_posterior(const Model& m, int o, int rv, const double* b, double* out) {
+    double s = 0;
+    for (int l = 0; l < m.L; ++l) {
+        out[l] = m.rho(o, l, rv) * b[l];
+        s += out[l];
+    }
+    if (s <= 0) return false;
+    for (int l = 0; l < m.L; ++l) out[l] /= s;
+    return true;
+}
+
+}  // namespace
+
+// ======================================================================
+// shared helpers
+// ======================================================================
+
+void Belief::particles(std::vector<std::pair<int, double>>& out) const {
+    out.clear();
+    const auto& p = pos_marginal();
+    for (int k = 0; k < (int)p.size(); ++k)
+        if (p[k] > 0) out.emplace_back(k, p[k]);
+}
+
+double shannon_pos(const std::vector<double>& pos) {
+    double h = 0;
+    for (double p : pos) h -= xlogx(p);
+    return h;
+}
+
+double shannon_cells(const std::vector<double>& cells, int L) {
+    double h = 0;
+    for (size_t k = 0; k < cells.size(); k += L) h += cell_H(&cells[k], L);
+    return h;
+}
+
+double rao_cells(const std::vector<double>& cells, int L) {
+    double g = 0;
+    for (size_t k = 0; k < cells.size(); k += L) g += cell_G(&cells[k], L);
+    return g;
+}
+
+double info_measure(const std::vector<double>& pos, const std::vector<double>& cells, int L, InfoMeasure im) {
+    // matches legacy costs.py: H_fact = H(pos) + sum_k H(cell k); Rao on map cells only
+    if (im == InfoMeasure::Rao) return rao_cells(cells, L);
+    return shannon_pos(pos) + shannon_cells(cells, L);
+}
+
+double safety_cost(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells, int a) {
+    double c = 0;
+    for (int p = 0; p < m.num_cells; ++p) {
+        if (pos[p] <= 0) continue;
+        for (const auto& t : m.trans(p, a)) {
+            double h = 0;
+            for (int k : m.prox(t.pos))
+                for (int l = 1; l < m.L; ++l) h += m.lambda(l) * cells[k * m.L + l];
+            c += pos[p] * t.prob * h;
+        }
+    }
+    return c;
+}
+
+std::unique_ptr<Belief> make_belief(const std::string& kind, const Model& m, int p0) {
+    if (kind == "exact") return std::make_unique<ExactBelief>(m, p0);
+    if (kind == "factored") return std::make_unique<FactoredBelief>(m, p0);
+    if (kind == "rbpf") return std::make_unique<RBPFBelief>(m, p0, m.cfg().particles);
+    throw std::invalid_argument("unknown belief kind: " + kind + " (exact | factored | rbpf)");
+}
+
+// ======================================================================
+// FactoredBelief
+// ======================================================================
+
+FactoredBelief::FactoredBelief(const Model& m, int p0) : m_(&m) {
+    pos_.assign(m.num_cells, 0.0);
+    pos_[p0] = 1.0;
+    cells_.resize(m.num_cells * m.L);
+    for (int k = 0; k < m.num_cells; ++k)
+        for (int l = 0; l < m.L; ++l) cells_[k * m.L + l] = m.prior()[l];
+    init_caches();
+}
+
+FactoredBelief::FactoredBelief(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells)
+    : m_(&m), pos_(pos), cells_(cells) {
+    if ((int)pos_.size() != m.num_cells || (int)cells_.size() != m.num_cells * m.L)
+        throw std::invalid_argument("FactoredBelief: marginal sizes do not match model");
+    double s = 0;
+    for (auto& p : pos_) {
+        if (p < kPrune) p = 0;
+        s += p;
+    }
+    for (auto& p : pos_) p /= s;
+    init_caches();
+}
+
+void FactoredBelief::init_caches() {
+    const int L = m_->L;
+    H_.resize(m_->num_cells);
+    G_.resize(m_->num_cells);
+    sumH_ = sumG_ = 0;
+    for (int k = 0; k < m_->num_cells; ++k) {
+        H_[k] = cell_H(&cells_[k * L], L);
+        G_[k] = cell_G(&cells_[k * L], L);
+        sumH_ += H_[k];
+        sumG_ += G_[k];
+    }
+    support_.clear();
+    for (int k = 0; k < m_->num_cells; ++k)
+        if (pos_[k] > 0) support_.push_back(k);
+}
+
+double FactoredBelief::info(InfoMeasure im) const {
+    if (im == InfoMeasure::Rao) return sumG_;
+    double h = 0;
+    for (int p : support_) h -= xlogx(pos_[p]);
+    return h + sumH_;
+}
+
+int FactoredBelief::map_position() const {
+    int best = support_.empty() ? 0 : support_[0];
+    for (int p : support_)
+        if (pos_[p] > pos_[best]) best = p;
+    return best;
+}
+
+void FactoredBelief::particles(std::vector<std::pair<int, double>>& out) const {
+    out.clear();
+    for (int p : support_) out.emplace_back(p, pos_[p]);
+}
+
+double FactoredBelief::safety(int a) const {
+    const Model& m = *m_;
+    double c = 0;
+    for (int p : support_) {
+        for (const auto& t : m.trans(p, a)) {
+            double h = 0;
+            for (int k : m.prox(t.pos))
+                for (int l = 1; l < m.L; ++l) h += m.lambda(l) * cells_[k * m.L + l];
+            c += pos_[p] * t.prob * h;
+        }
+    }
+    return c;
+}
+
+double FactoredBelief::likelihood(int q, const Obs& y, bool ignore_mask) const {
+    const Model& m = *m_;
+    if (y.pos_hint >= 0 && q != y.pos_hint) return 0.0;
+    if (!ignore_mask && m.mask(q) != y.mask) return 0.0;
+    double lik = 1.0;
+    for (const auto& fe : m.footprint(q)) {
+        const int rv = y.y[fe.off];
+        if (rv < 0) continue;
+        const double* b = &cells_[fe.cell * m.L];
+        double s = 0;
+        for (int l = 0; l < m.L; ++l) s += m.rho(fe.off, l, rv) * b[l];
+        lik *= s;
+    }
+    return lik;
+}
+
+void FactoredBelief::update(int a, const Obs& y, Rng&) {
+    const Model& m = *m_;
+    const int L = m.L;
+    Scratch& S = scratch(m.num_cells, L);
+
+    // predict: P(p') = sum_p T(p'|p,a) pi(p)
+    S.supp.clear();
+    for (int p : support_) {
+        const double pp = pos_[p];
+        for (const auto& t : m.trans(p, a)) {
+            if (S.pred[t.pos] == 0.0) S.supp.push_back(t.pos);
+            S.pred[t.pos] += pp * t.prob;
+        }
+    }
+
+    // weight by the predictive likelihood of y at each candidate position
+    const int ns = (int)S.supp.size();
+    S.w.resize(ns);
+    auto weigh = [&](bool ignore) {
+        double Z = 0;
+        for (int i = 0; i < ns; ++i) {
+            const int q = S.supp[i];
+            S.w[i] = S.pred[q] * likelihood(q, y, ignore);
+            Z += S.w[i];
+        }
+        return Z;
+    };
+    double Z = weigh(false);
+    bool use_obs = true;
+    if (Z <= 0) {
+        // y is impossible under every hypothesis (boundary pattern mismatch):
+        // fall back to ignoring the clipping pattern
+        ++fallbacks_;
+        Z = weigh(true);
+        if (Z <= 0) {
+            use_obs = false;
+            Z = 0;
+            for (int i = 0; i < ns; ++i) Z += (S.w[i] = S.pred[S.supp[i]]);
+        }
+    }
+
+    // cells: b'_k = sum_p w_p b_k^(p) = b_k + sum_p w_p (b_k^(p) - b_k)
+    S.touched.clear();
+    if (use_obs) {
+        double post[8];
+        for (int i = 0; i < ns; ++i) {
+            const double wq = S.w[i] / Z;
+            if (wq < kPrune) continue;
+            for (const auto& fe : m.footprint(S.supp[i])) {
+                const int rv = y.y[fe.off];
+                if (rv < 0) continue;
+                const double* b = &cells_[fe.cell * L];
+                if (!cell_posterior(m, fe.off, rv, b, post)) continue;
+                if (!S.tmark[fe.cell]) {
+                    S.tmark[fe.cell] = 1;
+                    S.touched.push_back(fe.cell);
+                }
+                double* D = &S.D[fe.cell * L];
+                for (int l = 0; l < L; ++l) D[l] += wq * (post[l] - b[l]);
+            }
+        }
+    }
+    for (int k : S.touched) {
+        double* b = &cells_[k * L];
+        double* D = &S.D[k * L];
+        double s = 0;
+        for (int l = 0; l < L; ++l) {
+            b[l] = std::max(0.0, b[l] + D[l]);
+            s += b[l];
+            D[l] = 0.0;
+        }
+        for (int l = 0; l < L; ++l) b[l] /= s;
+        sumH_ -= H_[k];
+        sumG_ -= G_[k];
+        H_[k] = cell_H(b, L);
+        G_[k] = cell_G(b, L);
+        sumH_ += H_[k];
+        sumG_ += G_[k];
+        S.tmark[k] = 0;
+    }
+
+    // new position marginal
+    for (int p : support_) pos_[p] = 0.0;
+    support_.clear();
+    double s = 0;
+    for (int i = 0; i < ns; ++i) {
+        const int q = S.supp[i];
+        S.pred[q] = 0.0;
+        const double wq = S.w[i] / Z;
+        if (wq < kPrune) continue;
+        pos_[q] = wq;
+        s += wq;
+        support_.push_back(q);
+    }
+    for (int p : support_) pos_[p] /= s;
+}
+
+Obs FactoredBelief::sample_observation(int a, Rng& rng) const {
+    const Model& m = *m_;
+    // p ~ pi^pos, p' ~ T(.|p,a), cell labels ~ marginals, readings ~ rho
+    double u = rng.uniform();
+    int p = support_.back();
+    for (int q : support_) {
+        u -= pos_[q];
+        if (u < 0) {
+            p = q;
+            break;
+        }
+    }
+    const int p2 = m.sample_next(p, a, rng);
+    Obs o;
+    o.y.assign(m.obs_len, -1);
+    o.mask = m.mask(p2);
+    if (m.cfg().known_position) o.pos_hint = p2;
+    for (const auto& fe : m.footprint(p2)) {
+        const int l = rng.categorical(&cells_[fe.cell * m.L], m.L);
+        o.y[fe.off] = (int8_t)rng.categorical(m.rho_row(fe.off, l), m.L);
+    }
+    return o;
+}
+
+// ======================================================================
+// ExactBelief
+// ======================================================================
+
+long long ExactBelief::state_count(const Model& m) {
+    long long maps = 1;
+    for (int k = 0; k < m.num_cells; ++k) {
+        maps *= m.L;
+        if (maps > (1LL << 40)) return -1;
+    }
+    return maps * m.num_cells;
+}
+
+ExactBelief::ExactBelief(const Model& m, int p0) : m_(&m) {
+    const long long states = state_count(m);
+    if (states < 0 || states > 50'000'000)
+        throw std::invalid_argument("ExactBelief: state space too large (L^(n^2) * n^2 > 5e7); use n <= 3");
+    const int nc = m.num_cells;
+    num_maps_ = int(states / nc);
+    maps_.resize((size_t)num_maps_ * nc);
+    for (int id = 0; id < num_maps_; ++id) {
+        int v = id;
+        for (int k = nc - 1; k >= 0; --k) {
+            maps_[(size_t)id * nc + k] = int8_t(v % m.L);
+            v /= m.L;
+        }
+    }
+    B_.assign((size_t)num_maps_ * nc, 0.0);
+    for (int id = 0; id < num_maps_; ++id) {
+        double pr = 1.0;
+        for (int k = 0; k < nc; ++k) pr *= m.prior()[maps_[(size_t)id * nc + k]];
+        B_[(size_t)id * nc + p0] = pr;
+    }
+    marginals();
+}
+
+void ExactBelief::update(int a, const Obs& y, Rng&) {
+    const Model& m = *m_;
+    const int nc = m.num_cells;
+    std::vector<double> P(B_.size(), 0.0);
+    for (int id = 0; id < num_maps_; ++id) {
+        const double* b = &B_[(size_t)id * nc];
+        double* pr = &P[(size_t)id * nc];
+        for (int p = 0; p < nc; ++p) {
+            if (b[p] == 0.0) continue;
+            for (const auto& t : m.trans(p, a)) pr[t.pos] += b[p] * t.prob;
+        }
+    }
+    auto weigh = [&](bool ignore, std::vector<double>& out) {
+        double Z = 0;
+        for (int p = 0; p < nc; ++p) {
+            const bool ok = (y.pos_hint < 0 || p == y.pos_hint) && (ignore || m.mask(p) == y.mask);
+            for (int id = 0; id < num_maps_; ++id) {
+                double& v = out[(size_t)id * nc + p];
+                const double prior_v = P[(size_t)id * nc + p];
+                if (!ok || prior_v == 0.0) {
+                    v = 0.0;
+                    continue;
+                }
+                double lik = 1.0;
+                const int8_t* M = &maps_[(size_t)id * nc];
+                for (const auto& fe : m.footprint(p)) {
+                    const int rv = y.y[fe.off];
+                    if (rv < 0) continue;
+                    lik *= m.rho(fe.off, M[fe.cell], rv);
+                }
+                v = prior_v * lik;
+                Z += v;
+            }
+        }
+        return Z;
+    };
+    std::vector<double> post(B_.size());
+    double Z = weigh(false, post);
+    if (Z <= 0) {
+        ++fallbacks_;
+        Z = weigh(true, post);
+        if (Z <= 0) {
+            post = P;
+            Z = 0;
+            for (double v : post) Z += v;
+        }
+    }
+    for (auto& v : post) v /= Z;
+    B_.swap(post);
+    marginals();
+}
+
+void ExactBelief::marginals() {
+    const Model& m = *m_;
+    const int nc = m.num_cells;
+    pos_.assign(nc, 0.0);
+    cells_.assign(nc * m.L, 0.0);
+    for (int id = 0; id < num_maps_; ++id) {
+        double mass = 0;
+        for (int p = 0; p < nc; ++p) {
+            const double v = B_[(size_t)id * nc + p];
+            pos_[p] += v;
+            mass += v;
+        }
+        if (mass == 0) continue;
+        const int8_t* M = &maps_[(size_t)id * nc];
+        for (int k = 0; k < nc; ++k) cells_[k * m.L + M[k]] += mass;
+    }
+}
+
+// ======================================================================
+// RBPFBelief
+// ======================================================================
+
+RBPFBelief::RBPFBelief(const Model& m, int p0, int K) : m_(&m), K_(K) {
+    pos_.assign(K, p0);
+    w_.assign(K, 1.0 / K);
+    const int stride = m.num_cells * m.L;
+    maps_.resize((size_t)K * stride);
+    for (int i = 0; i < K; ++i)
+        for (int k = 0; k < m.num_cells; ++k)
+            for (int l = 0; l < m.L; ++l) maps_[(size_t)i * stride + k * m.L + l] = m.prior()[l];
+}
+
+double RBPFBelief::likelihood(int i, int q, const Obs& y, bool ignore_mask) const {
+    const Model& m = *m_;
+    if (y.pos_hint >= 0 && q != y.pos_hint) return 0.0;
+    if (!ignore_mask && m.mask(q) != y.mask) return 0.0;
+    const double* map = &maps_[(size_t)i * m.num_cells * m.L];
+    double lik = 1.0;
+    for (const auto& fe : m.footprint(q)) {
+        const int rv = y.y[fe.off];
+        if (rv < 0) continue;
+        const double* b = &map[fe.cell * m.L];
+        double s = 0;
+        for (int l = 0; l < m.L; ++l) s += m.rho(fe.off, l, rv) * b[l];
+        lik *= s;
+    }
+    return lik;
+}
+
+void RBPFBelief::update(int a, const Obs& y, Rng& rng) {
+    const Model& m = *m_;
+    const int L = m.L;
+    const int stride = m.num_cells * L;
+    constexpr int C = Model::num_actions;  // max successors per particle
+
+    // phase 1: optimal proposal q(p'|p_i, y) ∝ T(p'|p_i,a) P(y|p', map_i)
+    std::vector<int> cpos((size_t)K_ * C);
+    std::vector<double> cq((size_t)K_ * C, 0.0), s(K_);
+    std::vector<int> cn(K_);
+    auto propose = [&](bool ignore) {
+        double tot = 0;
+        for (int i = 0; i < K_; ++i) {
+            const auto& tr = m.trans(pos_[i], a);
+            cn[i] = (int)tr.size();
+            s[i] = 0;
+            for (int c = 0; c < cn[i]; ++c) {
+                cpos[(size_t)i * C + c] = tr[c].pos;
+                const double v = tr[c].prob * likelihood(i, tr[c].pos, y, ignore);
+                cq[(size_t)i * C + c] = v;
+                s[i] += v;
+            }
+            tot += w_[i] * s[i];
+        }
+        return tot;
+    };
+    bool use_obs = true;
+    if (propose(false) <= 0) {
+        ++fallbacks_;
+        if (propose(true) <= 0) {
+            use_obs = false;
+            for (int i = 0; i < K_; ++i) {
+                const auto& tr = m.trans(pos_[i], a);
+                s[i] = 1.0;
+                for (int c = 0; c < cn[i]; ++c) {
+                    const bool ok = y.pos_hint < 0 || tr[c].pos == y.pos_hint;
+                    cq[(size_t)i * C + c] = ok ? tr[c].prob : 0.0;
+                }
+                if (y.pos_hint >= 0) {  // hint unreachable: snap to it
+                    cpos[(size_t)i * C] = y.pos_hint;
+                    cq[(size_t)i * C] = 1.0;
+                }
+            }
+        }
+    }
+
+    // phase 2: sample successor, reweight by P(y | path, maps), update maps
+    double W = 0;
+    double post[8];
+    for (int i = 0; i < K_; ++i) {
+        const int c = rng.categorical(&cq[(size_t)i * C], cn[i]);
+        const int q = cpos[(size_t)i * C + c];
+        pos_[i] = q;
+        w_[i] *= s[i];
+        W += w_[i];
+        if (!use_obs) continue;
+        double* map = &maps_[(size_t)i * stride];
+        for (const auto& fe : m.footprint(q)) {
+            const int rv = y.y[fe.off];
+            if (rv < 0) continue;
+            double* b = &map[fe.cell * L];
+            if (cell_posterior(m, fe.off, rv, b, post))
+                for (int l = 0; l < L; ++l) b[l] = post[l];
+        }
+    }
+    if (W <= 0) {
+        for (auto& v : w_) v = 1.0 / K_;
+    } else {
+        for (auto& v : w_) v /= W;
+    }
+
+    // systematic resampling when the effective sample size collapses
+    if (ess() < m.cfg().resample_threshold * K_) {
+        ++resamples_;
+        std::vector<int> npos(K_);
+        std::vector<double> nmaps(maps_.size());
+        const double step = 1.0 / K_;
+        double u = rng.uniform() * step, cum = w_[0];
+        int j = 0;
+        for (int i = 0; i < K_; ++i) {
+            while (u > cum && j < K_ - 1) cum += w_[++j];
+            npos[i] = pos_[j];
+            std::copy(maps_.begin() + (size_t)j * stride, maps_.begin() + (size_t)(j + 1) * stride,
+                      nmaps.begin() + (size_t)i * stride);
+            u += step;
+        }
+        pos_.swap(npos);
+        maps_.swap(nmaps);
+        std::fill(w_.begin(), w_.end(), step);
+    }
+    dirty_ = true;
+}
+
+double RBPFBelief::ess() const {
+    double s = 0;
+    for (double v : w_) s += v * v;
+    return s > 0 ? 1.0 / s : 0.0;
+}
+
+void RBPFBelief::compute_marginals() const {
+    if (!dirty_) return;
+    const Model& m = *m_;
+    const int stride = m.num_cells * m.L;
+    mpos_.assign(m.num_cells, 0.0);
+    mcells_.assign(stride, 0.0);
+    for (int i = 0; i < K_; ++i) {
+        mpos_[pos_[i]] += w_[i];
+        const double* map = &maps_[(size_t)i * stride];
+        for (int j = 0; j < stride; ++j) mcells_[j] += w_[i] * map[j];
+    }
+    dirty_ = false;
+}
+
+const std::vector<double>& RBPFBelief::pos_marginal() const {
+    compute_marginals();
+    return mpos_;
+}
+
+const std::vector<double>& RBPFBelief::cell_marginals() const {
+    compute_marginals();
+    return mcells_;
+}
+
+void RBPFBelief::particles(std::vector<std::pair<int, double>>& out) const {
+    out.clear();
+    for (int i = 0; i < K_; ++i) out.emplace_back(pos_[i], w_[i]);
+}
+
+}  // namespace uuv

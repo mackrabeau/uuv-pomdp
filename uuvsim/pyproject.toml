@@ -1,0 +1,22 @@
+[build-system]
+requires = ["scikit-build-core>=0.9", "pybind11>=2.12"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "uuvsim"
+version = "0.1.0"
+description = "UUV mine-countermeasures POMDP simulator (C++ core, Python experiments)"
+requires-python = ">=3.9"
+dependencies = ["numpy", "matplotlib", "scipy"]
+
+[project.optional-dependencies]
+wandb = ["wandb"]
+
+[tool.scikit-build]
+wheel.packages = ["python/uuvsim"]
+cmake.build-type = "Release"
+
+[tool.scikit-build.cmake.define]
+UUV_BUILD_VIEWER = "OFF"
+UUV_BUILD_TESTS = "OFF"
+UUV_BUILD_PYTHON = "ON"

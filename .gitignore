@@ -11,3 +11,10 @@
 tests/__pycache__
 
 /wandb
+
+# uuvsim build outputs
+/uuvsim/build*/
+/uuvsim/results/
+/uuvsim/python/uuvsim/_core*.so
+/uuvsim/python/uuvsim/_core*.pyd
+*.egg-info/

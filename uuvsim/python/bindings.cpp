@@ -1,0 +1,241 @@
+// pybind11 bindings: `import uuvsim` (the pure-Python package re-exports these).
+#include <pybind11/numpy.h>
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include "uuv/belief.hpp"
+#include "uuv/episode.hpp"
+#include "uuv/policy.hpp"
+
+namespace py = pybind11;
+using namespace uuv;
+
+namespace {
+
+py::array_t<double> grid(const std::vector<double>& v, int n, int L = 0) {
+    std::vector<py::ssize_t> shape = {n, n};
+    if (L) shape.push_back(L);
+    py::array_t<double> a(shape);
+    std::copy(v.begin(), v.end(), a.mutable_data());
+    return a;
+}
+
+// one dict of numpy arrays (length T+1) per episode
+py::dict log_to_dict(const std::vector<StepRecord>& log) {
+    const size_t T = log.size();
+    auto col = [&](auto get) {
+        py::array_t<double> a(T);
+        auto* p = a.mutable_data();
+        for (size_t i = 0; i < T; ++i) p[i] = get(log[i]);
+        return a;
+    };
+    py::dict d;
+    d["t"] = col([](const StepRecord& r) { return r.t; });
+    d["action"] = col([](const StepRecord& r) { return r.action; });
+    d["true_pos"] = col([](const StepRecord& r) { return r.true_pos; });
+    d["hamming"] = col([](const StepRecord& r) { return r.hamming; });
+    d["msee_pos"] = col([](const StepRecord& r) { return r.msee_pos; });
+    d["p_true_pos"] = col([](const StepRecord& r) { return r.p_true_pos; });
+    d["map_accuracy"] = col([](const StepRecord& r) { return r.map_accuracy; });
+    d["H_fact"] = col([](const StepRecord& r) { return r.H_fact; });
+    d["H_pos"] = col([](const StepRecord& r) { return r.H_pos; });
+    d["rao"] = col([](const StepRecord& r) { return r.rao; });
+    d["c_safe"] = col([](const StepRecord& r) { return r.c_safe; });
+    d["c_exp"] = col([](const StepRecord& r) { return r.c_exp; });
+    d["cost"] = col([](const StepRecord& r) { return r.cost; });
+    d["disc_cost"] = col([](const StepRecord& r) { return r.disc_cost; });
+    d["mine_exposure"] = col([](const StepRecord& r) { return r.mine_exposure; });
+    d["obj_exposure"] = col([](const StepRecord& r) { return r.obj_exposure; });
+    d["plan_ms"] = col([](const StepRecord& r) { return r.plan_ms; });
+    d["filter_ms"] = col([](const StepRecord& r) { return r.filter_ms; });
+    return d;
+}
+
+Obs make_obs(const Model& m, py::array_t<int8_t, py::array::c_style | py::array::forcecast> y, int pos_hint) {
+    if (y.ndim() != 1 || y.shape(0) != m.obs_len)
+        throw std::invalid_argument("observation must be a 1-D int8 array of length obs_len");
+    Obs o;
+    o.y.assign(y.data(), y.data() + m.obs_len);
+    for (int i = 0; i < m.obs_len; ++i)
+        if (o.y[i] >= 0) o.mask |= (uint64_t(1) << i);
+    o.pos_hint = pos_hint;
+    return o;
+}
+
+// Belief bound together with the Model it points into (keeps it alive)
+struct PyBelief {
+    std::shared_ptr<Model> model;
+    std::unique_ptr<Belief> b;
+    Rng rng;
+};
+
+}  // namespace
+
+PYBIND11_MODULE(_core, mod) {
+    mod.doc() = "UUV mine-countermeasures POMDP core (C++)";
+
+    py::enum_<InfoMeasure>(mod, "InfoMeasure")
+        .value("Shannon", InfoMeasure::Shannon)
+        .value("Rao", InfoMeasure::Rao);
+
+    py::class_<Config>(mod, "Config")
+        .def(py::init<>())
+        .def(py::init([](py::kwargs kw) {
+            Config c;
+            py::object o = py::cast(&c, py::return_value_policy::reference);
+            for (auto item : kw) {
+                const auto key = item.first.cast<std::string>();
+                if (!py::hasattr(o, key.c_str())) throw std::invalid_argument("unknown Config field: " + key);
+                o.attr(key.c_str()) = item.second;
+            }
+            return c;
+        }))
+        .def_readwrite("n", &Config::n)
+        .def_readwrite("r", &Config::r)
+        .def_readwrite("L", &Config::L)
+        .def_readwrite("q", &Config::q)
+        .def_readwrite("slip", &Config::slip)
+        .def_readwrite("eps", &Config::eps)
+        .def_readwrite("p0", &Config::p0)
+        .def_readwrite("known_position", &Config::known_position)
+        .def_readwrite("d_min", &Config::d_min)
+        .def_readwrite("lambda_exp", &Config::lambda_exp)
+        .def_readwrite("lambda_mine", &Config::lambda_mine)
+        .def_readwrite("lambda_obj", &Config::lambda_obj)
+        .def_readwrite("beta", &Config::beta)
+        .def_readwrite("info", &Config::info)
+        .def_readwrite("horizon", &Config::horizon)
+        .def_readwrite("particles", &Config::particles)
+        .def_readwrite("resample_threshold", &Config::resample_threshold)
+        .def_readwrite("rh_depth", &Config::rh_depth)
+        .def_readwrite("rh_samples", &Config::rh_samples)
+        .def_readwrite("mcts_sims", &Config::mcts_sims)
+        .def_readwrite("mcts_depth", &Config::mcts_depth)
+        .def_readwrite("rollout_depth", &Config::rollout_depth)
+        .def_readwrite("ucb_c", &Config::ucb_c)
+        .def_readwrite("pw_k", &Config::pw_k)
+        .def_readwrite("pw_alpha", &Config::pw_alpha)
+        .def_readwrite("rollout_eps", &Config::rollout_eps)
+        .def_readwrite("threads", &Config::threads)
+        .def("validate", &Config::validate)
+        .def("to_dict", [](const Config& c) {
+            py::object o = py::cast(c);
+            py::dict d;
+            for (const char* k : {"n", "r", "L", "q", "slip", "eps", "p0", "known_position", "d_min", "lambda_exp",
+                                  "lambda_mine", "lambda_obj", "beta", "horizon", "particles", "resample_threshold",
+                                  "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
+                                  "pw_k", "pw_alpha", "rollout_eps", "threads"})
+                d[k] = o.attr(k);
+            d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
+            return d;
+        })
+        .def("__repr__", [](const Config& c) {
+            return "Config(n=" + std::to_string(c.n) + ", r=" + std::to_string(c.r) + ", L=" + std::to_string(c.L) +
+                   ", slip=" + std::to_string(c.slip) + ", known_position=" + (c.known_position ? "True" : "False") +
+                   ", horizon=" + std::to_string(c.horizon) + ")";
+        });
+
+    py::class_<Model, std::shared_ptr<Model>>(mod, "Model")
+        .def(py::init<const Config&>())
+        .def_readonly("n", &Model::n)
+        .def_readonly("r", &Model::r)
+        .def_readonly("L", &Model::L)
+        .def_readonly("num_cells", &Model::num_cells)
+        .def_readonly("obs_len", &Model::obs_len)
+        .def_property_readonly("actions", [](const Model& m) {
+            std::vector<std::pair<int, int>> v;
+            for (auto& a : m.actions()) v.emplace_back(a.di, a.dj);
+            return v;
+        })
+        .def_property_readonly("offsets", [](const Model& m) {
+            std::vector<std::pair<int, int>> v;
+            for (auto& o : m.offsets()) v.emplace_back(o.di, o.dj);
+            return v;
+        })
+        .def("sample_map", [](const Model& m, uint64_t seed) {
+            Rng r(seed);
+            auto v = m.sample_map(r);
+            py::array_t<int8_t> a({m.n, m.n});
+            std::copy(v.begin(), v.end(), a.mutable_data());
+            return a;
+        })
+        .def("sample_next", [](const Model& m, int pos, int a, uint64_t seed) {
+            Rng r(seed);
+            return m.sample_next(pos, a, r);
+        })
+        .def("sample_observation", [](const Model& m, py::array_t<int8_t, py::array::c_style | py::array::forcecast> map,
+                                      int pos, uint64_t seed) {
+            std::vector<int8_t> mv(map.data(), map.data() + m.num_cells);
+            Rng r(seed);
+            Obs o = m.sample_observation(mv, pos, r);
+            py::array_t<int8_t> a(m.obs_len);
+            std::copy(o.y.begin(), o.y.end(), a.mutable_data());
+            return a;
+        });
+
+    py::class_<PyBelief>(mod, "Belief")
+        .def(py::init([](std::shared_ptr<Model> m, const std::string& kind, int p0, uint64_t seed) {
+                 auto pb = std::make_unique<PyBelief>();
+                 pb->model = m;
+                 pb->b = make_belief(kind, *m, p0);
+                 pb->rng.reseed(seed);
+                 return pb;
+             }),
+             py::arg("model"), py::arg("kind"), py::arg("p0"), py::arg("seed") = 0,
+             "kind: 'exact' | 'factored' | 'rbpf'")
+        .def("update",
+             [](PyBelief& pb, int a, py::array_t<int8_t, py::array::c_style | py::array::forcecast> y, int pos_hint) {
+                 pb.b->update(a, make_obs(*pb.model, y, pos_hint), pb.rng);
+             },
+             py::arg("action"), py::arg("y"), py::arg("pos_hint") = -1)
+        .def("pos_marginal", [](const PyBelief& pb) { return grid(pb.b->pos_marginal(), pb.model->n); })
+        .def("cell_marginals",
+             [](const PyBelief& pb) { return grid(pb.b->cell_marginals(), pb.model->n, pb.model->L); })
+        .def_property_readonly("fallbacks", [](const PyBelief& pb) { return pb.b->fallbacks(); })
+        .def_property_readonly("name", [](const PyBelief& pb) { return std::string(pb.b->name()); });
+
+    py::class_<Episode>(mod, "Episode")
+        .def(py::init<const Config&, const std::string&, const std::string&, uint64_t>(), py::arg("config"),
+             py::arg("filter") = "rbpf", py::arg("policy") = "mcts", py::arg("seed") = 0)
+        .def("step", &Episode::step, py::call_guard<py::gil_scoped_release>())
+        .def("run", &Episode::run, py::call_guard<py::gil_scoped_release>())
+        .def_property_readonly("done", &Episode::done)
+        .def_property_readonly("t", &Episode::t)
+        .def_property_readonly("true_pos", &Episode::true_pos)
+        .def_property_readonly("path", &Episode::path)
+        .def_property_readonly("true_map",
+                               [](const Episode& e) {
+                                   py::array_t<int8_t> a({e.model().n, e.model().n});
+                                   std::copy(e.true_map().begin(), e.true_map().end(), a.mutable_data());
+                                   return a;
+                               })
+        .def("pos_marginal", [](const Episode& e) { return grid(e.belief().pos_marginal(), e.model().n); })
+        .def("cell_marginals",
+             [](const Episode& e) { return grid(e.belief().cell_marginals(), e.model().n, e.model().L); })
+        .def("log", [](const Episode& e) { return log_to_dict(e.log()); })
+        .def("last", [](const Episode& e) {
+            py::dict d = log_to_dict({e.log().back()});
+            py::dict out;
+            for (auto item : d) out[item.first] = item.second.cast<py::array_t<double>>().at(0);
+            return out;
+        });
+
+    mod.def(
+        "run_batch",
+        [](const Config& c, const std::string& filter, const std::string& policy, std::vector<uint64_t> seeds,
+           int threads) {
+            std::vector<std::vector<StepRecord>> logs;
+            {
+                py::gil_scoped_release nogil;
+                logs = run_batch(c, filter, policy, seeds, threads);
+            }
+            py::list out;
+            for (auto& l : logs) out.append(log_to_dict(l));
+            return out;
+        },
+        py::arg("config"), py::arg("filter"), py::arg("policy"), py::arg("seeds"), py::arg("threads") = 1,
+        "Run one episode per seed in parallel; returns a list of per-episode dicts of arrays.");
+
+    mod.def("policy_kinds", &policy_kinds);
+    mod.def("exact_state_count", [](const Config& c) { return ExactBelief::state_count(Model(c)); });
+}

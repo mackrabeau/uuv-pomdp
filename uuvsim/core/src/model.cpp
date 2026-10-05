@@ -1,0 +1,170 @@
+#include "uuv/model.hpp"
+
+#include <cmath>
+#include <stdexcept>
+
+namespace uuv {
+
+std::vector<double> Config::prior() const {
+    if (q.empty()) return std::vector<double>(L, 1.0 / L);
+    return q;
+}
+
+void Config::validate() const {
+    if (n < 1) throw std::invalid_argument("n must be >= 1");
+    if (r < 1) throw std::invalid_argument("r must be >= 1");
+    if (L < 2 || L > 3) throw std::invalid_argument("L must be 2 or 3 (confusion model is defined for 3 labels)");
+    if (!q.empty()) {
+        if ((int)q.size() != L) throw std::invalid_argument("q must have L entries");
+        double s = 0;
+        for (double v : q) {
+            if (v < 0) throw std::invalid_argument("q must be nonnegative");
+            s += v;
+        }
+        if (std::abs(s - 1.0) > 1e-9) throw std::invalid_argument("q must sum to 1");
+    }
+    if (slip < 0 || slip >= 1) throw std::invalid_argument("slip must be in [0,1)");
+    if (eps < 0 || eps > 1) throw std::invalid_argument("eps must be in [0,1]");
+    if (p0 < 0 || p0 >= n * n) throw std::invalid_argument("p0 out of grid");
+    if (beta <= 0 || beta >= 1) throw std::invalid_argument("beta must be in (0,1)");
+    if (particles < 1) throw std::invalid_argument("particles must be >= 1");
+    if ((2 * r + 1) * (2 * r + 1) > 64) throw std::invalid_argument("r too large for 64-bit offset mask");
+    if (rh_depth < 1 || rh_samples < 1) throw std::invalid_argument("rh_depth, rh_samples must be >= 1");
+    if (mcts_sims < 1 || mcts_depth < 1 || rollout_depth < 0) throw std::invalid_argument("mcts_sims, mcts_depth must be >= 1, rollout_depth >= 0");
+    if (threads < 1) throw std::invalid_argument("threads must be >= 1");
+}
+
+Model::Model(const Config& cfg) : cfg_(cfg) {
+    cfg_.validate();
+    n = cfg_.n;
+    r = cfg_.r;
+    L = cfg_.L;
+    num_cells = n * n;
+    prior_ = cfg_.prior();
+
+    for (int x : {0, 1, -1})
+        for (int y : {0, 1, -1}) actions_.push_back({x, y});
+
+    // sensor offsets ||delta|| <= r, same order as the Python build_offsets()
+    for (int di = -r; di <= r; ++di)
+        for (int dj = -r; dj <= r; ++dj)
+            if (di * di + dj * dj <= r * r) offsets_.push_back({di, dj, std::sqrt(double(di * di + dj * dj))});
+    obs_len = (int)offsets_.size();
+
+    // confusion model rho (paper Table 1); for L=2 the 3-vector is truncated
+    // and renormalised, as in the Python code
+    const double e = cfg_.eps;
+    rho_.assign(obs_len * L * L, 0.0);
+    for (int o = 0; o < obs_len; ++o) {
+        const double d = 1.0 - offsets_[o].dist / r;
+        for (int t = 0; t < L; ++t) {
+            double p[3];
+            if (t == 0) {
+                p[0] = e * d + (1 - e);
+                p[1] = (e / 2) * (1 - d);
+                p[2] = (e / 2) * (1 - d);
+            } else if (t == 1) {
+                p[0] = e * (1 - d);
+                p[1] = ((1 + e) / 2) * d + (1 - e) / 2;
+                p[2] = ((1 - e) / 2) * (1 - d);
+            } else {
+                p[0] = e * (1 - d);
+                p[1] = ((1 - e) / 2) * (1 - d);
+                p[2] = ((1 + e) / 2) * d + (1 - e) / 2;
+            }
+            double s = 0;
+            for (int l = 0; l < L; ++l) s += p[l];
+            for (int l = 0; l < L; ++l) rho_[(o * L + t) * L + l] = p[l] / s;
+        }
+    }
+
+    // footprints Delta(p)
+    foot_.resize(num_cells);
+    mask_.assign(num_cells, 0);
+    for (int k = 0; k < num_cells; ++k) {
+        const int i = row(k), j = col(k);
+        for (int o = 0; o < obs_len; ++o) {
+            const int ii = i + offsets_[o].di, jj = j + offsets_[o].dj;
+            if (ii < 0 || ii >= n || jj < 0 || jj >= n) continue;
+            foot_[k].push_back({o, cell(ii, jj)});
+            mask_[k] |= (uint64_t(1) << o);
+        }
+    }
+
+    // transition kernel: 1-slip on tau(p,u), slip spread over its in-bounds
+    // neighbours (paper eq. 4)
+    trans_.resize(num_cells * num_actions);
+    for (int p = 0; p < num_cells; ++p) {
+        for (int a = 0; a < num_actions; ++a) {
+            const int c = tau(p, a);
+            std::vector<int> nb;
+            for (int b = 0; b < num_actions; ++b) {
+                const int q = tau(c, b);
+                if (q != c) nb.push_back(q);
+            }
+            auto& t = trans_[p * num_actions + a];
+            if (nb.empty() || cfg_.slip == 0.0) {
+                t.push_back({c, 1.0});
+                continue;
+            }
+            t.push_back({c, 1.0 - cfg_.slip});
+            for (int q : nb) t.push_back({q, cfg_.slip / nb.size()});
+        }
+    }
+
+    // safety geometry
+    prox_.resize(num_cells);
+    for (int p = 0; p < num_cells; ++p)
+        for (int k = 0; k < num_cells; ++k) {
+            const double di = row(p) - row(k), dj = col(p) - col(k);
+            if (std::sqrt(di * di + dj * dj) <= cfg_.d_min) prox_[p].push_back(k);
+        }
+    lambda_.assign(L, 0.0);
+    if (L > 1) lambda_[1] = cfg_.lambda_mine;
+    if (L > 2) lambda_[2] = cfg_.lambda_obj;
+}
+
+int Model::action_index(int di, int dj) const {
+    for (int a = 0; a < num_actions; ++a)
+        if (actions_[a].di == di && actions_[a].dj == dj) return a;
+    return -1;
+}
+
+int Model::tau(int pos, int a) const {
+    const int i = row(pos) + actions_[a].di, j = col(pos) + actions_[a].dj;
+    if (i < 0 || i >= n || j < 0 || j >= n) return pos;
+    return cell(i, j);
+}
+
+std::vector<int8_t> Model::sample_map(Rng& rng) const {
+    std::vector<int8_t> m(num_cells);
+    for (auto& v : m) v = (int8_t)rng.categorical(prior_.data(), L);
+    return m;
+}
+
+int Model::sample_next(int pos, int a, Rng& rng) const {
+    const auto& t = trans(pos, a);
+    double u = rng.uniform();
+    for (const auto& e : t) {
+        u -= e.prob;
+        if (u < 0) return e.pos;
+    }
+    return t.back().pos;
+}
+
+Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng) const {
+    Obs o;
+    o.y.assign(obs_len, -1);
+    o.mask = mask_[pos];
+    for (const auto& fe : foot_[pos]) o.y[fe.off] = (int8_t)rng.categorical(rho_row(fe.off, map[fe.cell]), L);
+    if (cfg_.known_position) o.pos_hint = pos;
+    return o;
+}
+
+double Model::hazard_at(const std::vector<int8_t>& map, int pos) const {
+    double h = 0;
+    for (int k : prox_[pos]) h += lambda_[map[k]];
+    return h;
+}
+
+}  // namespace uuv

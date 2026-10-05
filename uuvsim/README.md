@@ -1,0 +1,126 @@
+# uuvsim
+
+C++ rewrite of the UUV mine-countermeasures POMDP (single agent), built to
+scale past the legacy Python solver (n ≈ 3) to n = 20 and beyond.
+
+| piece | what it is |
+|---|---|
+| `core/` | model, belief filters, planners, episode runner (C++17, no dependencies) |
+| `viewer/` | `uuv_viz`, a live raylib viewer: true world vs. the UUV's belief |
+| `python/` | pybind11 module `uuvsim` + plotting helpers |
+| `scripts/` | experiments: policy comparison, filter error, legacy validation |
+| `tests/` | `uuv_tests` (correctness), `uuv_bench` (timing / quick comparisons) |
+
+## What changed vs. the legacy code
+
+The legacy solver stores the joint belief over all L^(n²)·n² states and solves
+a quantized belief-MDP offline. Both grow exponentially in n. Here:
+
+* **Beliefs.** `exact` (the full joint, used only as ground truth on tiny grids),
+  `factored` (position marginal × independent cell marginals), and `rbpf`
+  (Rao-Blackwellized particle filter). Given a trajectory, the map cells are
+  independent, so each particle carries an exact per-cell map. The RBPF
+  converges to the exact posterior as K → ∞, and every filter is exact when
+  the position is known. Cost per step is O(K · |Δ| · L).
+* **Planning is online.** It plans only from the current belief, using the
+  paper's stage cost `λ_exp (I(π') − I(π)) + c_safe(π,u)` with
+  I ∈ {H_fact, Rao}:
+  * `greedy` / `rh`: exhaustive over actions to depth d, with
+    observations *sampled* from G(·|π,u). This is eq. (26) truncated at
+    depth d; greedy is d = 1.
+  * `mcts`: Monte Carlo tree search in belief space (PFT-DPW style). It
+    uses UCB over actions, progressive widening over sampled observations,
+    and short frontier-seeking, safety-aware rollouts.
+  * baselines `lawnmower` (boustrophedon sweep) and `random`.
+
+  Planners work on the factored projection of the current belief, which is
+  cheap to copy inside the search tree.
+
+## Build: Windows (Visual Studio 2022 or Build Tools with "Desktop development with C++")
+
+From a *Developer PowerShell* in the repo root:
+
+```powershell
+cmake -S uuvsim -B uuvsim/build
+cmake --build uuvsim/build --config Release
+uuvsim\build\Release\uuv_tests.exe
+uuvsim\build\Release\uuv_viz.exe --policy mcts
+```
+
+The first configure downloads raylib 5.5 from GitHub, so git must be on PATH.
+
+## Build: macOS / Linux
+
+```bash
+cmake -S uuvsim -B uuvsim/build -DCMAKE_BUILD_TYPE=Release
+cmake --build uuvsim/build -j
+./uuvsim/build/uuv_tests
+./uuvsim/build/uuv_viz --policy mcts
+```
+
+macOS needs the Xcode command-line tools and `brew install cmake`. Linux
+needs the X11/GL headers (`libx11-dev libxrandr-dev libxinerama-dev
+libxcursor-dev libxi-dev libgl1-mesa-dev`).
+
+## Python (experiments, plots, wandb)
+
+```bash
+pip install ./uuvsim            # builds the C++ module (MSVC / clang / gcc)
+pip install wandb               # optional
+python uuvsim/scripts/policy_comparison.py --episodes 16
+python uuvsim/scripts/policy_comparison.py --info both --wandb
+python uuvsim/scripts/compare_filters.py                # approximation error vs exact
+python uuvsim/scripts/validate_legacy.py                # C++ exact == legacy Python filter
+```
+
+```python
+import uuvsim
+cfg = uuvsim.Config(n=20, r=2, slip=0.1, horizon=200)
+ep = uuvsim.Episode(cfg, filter="rbpf", policy="mcts", seed=1)
+while not ep.done:
+    ep.step()                       # releases the GIL
+    print(ep.last()["hamming"])
+logs = uuvsim.run_batch(cfg, "rbpf", "rh", seeds=list(range(16)), threads=8)
+```
+
+`--wandb` streams the across-episode mean of every metric at each t, with one
+run per policy grouped as one experiment. `--set key=value` overrides any
+`Config` field.
+
+## Viewer
+
+```
+uuv_viz [--policy mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
+        [--seed 1] [--speed 8] [--n 30 --slip 0.2 --mcts_sims 1600 ...]
+```
+
+| key | action |
+|---|---|
+| SPACE / RIGHT | play-pause / single step |
+| R / N | restart / new map |
+| P / F / K | cycle policy / switch filter / toggle known position |
+| M | belief view: label mixture, P(mine), P(object), entropy |
+| T | outline the true objects and position on the belief map |
+| UP / DOWN | speed |
+| S | screenshot |
+
+Any `Config` field can be passed as `--field value`, for example `--info rao`
+or `--known_position 1`.
+
+## Parameters
+
+Defaults live in `core/include/uuv/config.hpp`: n=20, r=2, L=3, uniform prior,
+ζ=0.1, ε=0.01, cost weights from the legacy `config.py`, β=0.98, T=200,
+K=200 particles. Everything is overridable from Python, the viewer and the
+bench.
+
+Episode randomness is derived from the seed per stream (map, per-step
+environment noise, filter, policy), so different policies with the same seed
+face the same map and noise. The RNG is implemented in-house, so results are
+bit-identical across MSVC, clang and gcc.
+
+## Snapshots
+
+Viewer (MCTS, n=20, t=60) | policy comparison (16 seeds) | filter error vs exact (n=4)
+---|---|---
+![](docs/viewer.png) | ![](docs/policy_comparison_n20.png) | ![](docs/filter_error_n4.png)
