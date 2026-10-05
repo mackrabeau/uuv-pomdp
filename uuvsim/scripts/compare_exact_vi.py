@@ -114,11 +114,16 @@ def main():
     ap.add_argument("--horizon", type=int, default=80)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="results/exact_vi")
+    ap.add_argument("--replot", default=None, help="re-draw the figure from a saved results .json")
     ap.add_argument("--wandb", action="store_true")
     ap.add_argument("--project", default="uuv-pomdp")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
+    if args.replot:
+        with open(args.replot) as fh:
+            plot(json.load(fh)["rows"], args, args.replot.replace(".json", ".png"))
+        return
     cfg = cpp_config(args)
     model = uuvsim.Model(cfg)
     print(f"toy problem: n={args.n} L={args.L} r={args.r} boundary={args.boundary} |X|={uuvsim.exact_state_count(cfg)}"
@@ -194,16 +199,16 @@ def main():
 
 
 def plot(rows, args, path):
-    """Dot + CI per policy; lattice resolutions as an ordinal blue series."""
+    """Dot + CI per policy; lattice resolutions as an ordinal gray series."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    from uuvsim.plots import _style, color_for, ordinal_colors
+    from uuvsim.plots import GRAY_RAMP, _style, color_for, ordinal_colors
 
     vi = [r["policy"] for r in rows if r["policy"].startswith("vi-")]
-    oc = ordinal_colors(vi)
+    oc = ordinal_colors(vi, GRAY_RAMP)  # neutral ramp: never clashes with planner hues
     fig, ax = plt.subplots(figsize=(max(5, 0.9 * len(rows) + 2), 3.6))
     _style(ax)
     for i, r in enumerate(rows):

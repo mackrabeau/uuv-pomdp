@@ -38,6 +38,8 @@ METRIC_LABELS = {
 # ordinal blue ramp (light -> dark) for an ordered parameter such as the
 # particle count K; starts at step 250 so the lightest still clears 2:1
 BLUE_RAMP = ["#86b6ef", "#5598e7", "#2a78d6", "#1c5cab", "#104281", "#0d366b"]
+# neutral ordinal ramp, for an ordered series shown next to categorical policies
+GRAY_RAMP = ["#a3a29c", "#7d7c77", "#5b5a56", "#3d3c39", "#1f1f1d"]
 
 
 def color_for(name: str, ordinal: dict | None = None) -> str:
@@ -49,13 +51,14 @@ def color_for(name: str, ordinal: dict | None = None) -> str:
     return "#52514e"
 
 
-def ordinal_colors(names):
-    """Map an ordered list of names to evenly spaced steps of the blue ramp."""
+def ordinal_colors(names, ramp=None):
+    """Map an ordered list of names to evenly spaced steps of a ramp."""
+    ramp = ramp or BLUE_RAMP
     names = list(names)
     if len(names) == 1:
-        return {names[0]: BLUE_RAMP[2]}
-    idx = np.linspace(0, len(BLUE_RAMP) - 1, len(names)).round().astype(int)
-    return {n: BLUE_RAMP[i] for n, i in zip(names, idx)}
+        return {names[0]: ramp[len(ramp) // 2]}
+    idx = np.linspace(0, len(ramp) - 1, len(names)).round().astype(int)
+    return {n: ramp[i] for n, i in zip(names, idx)}
 
 
 def _style(ax):
