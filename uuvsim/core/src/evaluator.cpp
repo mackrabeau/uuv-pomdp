@@ -35,43 +35,6 @@ void belief_features(const FactoredBelief& b, std::vector<float>& out) {
     }
 }
 
-// ---------------------------------------------------------------- heuristic
-
-// Each uncertain cell OUTSIDE the current sensor range is worth its remaining
-// uncertainty, collected once the sensor reaches it, d - r steps away from the
-// estimated position. Cells already in range are left to the stage cost (else
-// the leaf credits them "for free" and collecting them now looks worthless).
-// Summing over all cells overcounts (the UUV is in one place at a time);
-// heur_scale absorbs that.
-double HeuristicEvaluator::value(const FactoredBelief& b) const {
-    const Config& c = m_.cfg();
-    const int est = b.map_position();
-    const int ei = m_.row(est), ej = m_.col(est);
-    // beta^d for d = 0..2n
-    thread_local std::vector<double> disc;
-    if ((int)disc.size() < 2 * m_.n + 1 || disc[1] != c.beta) {
-        disc.assign(2 * m_.n + 1, 1.0);
-        for (size_t d = 1; d < disc.size(); ++d) disc[d] = disc[d - 1] * c.beta;
-    }
-    const auto& cells = b.cell_marginals();
-    double v = 0;
-    for (int k = 0; k < m_.num_cells; ++k) {
-        double u;
-        if (c.info == InfoMeasure::Rao) {
-            double s = 0;
-            for (int l = 0; l < m_.L; ++l) s += cells[k * m_.L + l] * cells[k * m_.L + l];
-            u = 1.0 - s;
-        } else {
-            u = b.cell_entropy(k);
-        }
-        if (u <= 1e-9) continue;
-        const int d = std::max(std::abs(m_.row(k) - ei), std::abs(m_.col(k) - ej));
-        if (d <= m_.r) continue;
-        v += u * disc[d - m_.r];
-    }
-    return -c.lambda_exp * c.heur_scale * v;
-}
-
 // ---------------------------------------------------------------- value net
 
 namespace {
@@ -177,7 +140,6 @@ double ValueNet::value(const FactoredBelief& b) const {
 std::shared_ptr<const Evaluator> make_evaluator(const Model& m) {
     const Config& c = m.cfg();
     if (c.eval == "none" || c.eval.empty()) return nullptr;
-    if (c.eval == "heuristic") return std::make_shared<HeuristicEvaluator>(m);
     if (c.eval == "net") {
         if (c.value_net.empty()) throw std::invalid_argument("eval=net needs value_net=<path>");
         static std::mutex mu;
@@ -189,7 +151,7 @@ std::shared_ptr<const Evaluator> make_evaluator(const Model& m) {
         cache[c.value_net] = net;
         return net;
     }
-    throw std::invalid_argument("unknown eval: " + c.eval + " (none | heuristic | net)");
+    throw std::invalid_argument("unknown eval: " + c.eval + " (none | net)");
 }
 
 }  // namespace uuv

@@ -20,6 +20,11 @@ struct Config {
     double eps = 0.01;           // confusion-matrix noise
     int p0 = 0;                  // start cell index i*n + j (known exactly)
     bool known_position = false; // benchmark switch: true position revealed
+    // what the sensor sees beyond the grid edge:
+    //   "clip"  no reading (paper Delta(p)); the clipping pattern leaks position
+    //   "water" open water: offsets outside the grid read label 0 through rho,
+    //           so the edge no longer reveals where the UUV is
+    std::string boundary = "clip";
 
     // ==== stage cost (paper eq. 21) ====
     double d_min = 1.0;
@@ -55,9 +60,8 @@ struct Config {
                                //     safety cost exceeds the best by this margin
 
     // ==== leaf evaluation ====
-    std::string eval = "none";  // none | heuristic | net
+    std::string eval = "none";  // none | net
     std::string value_net;      // weights file for eval = "net"
-    double heur_scale = 0.05;   // heuristic: fraction of remaining uncertainty credited
 
     std::vector<double> prior() const;
     void validate() const;   // throws std::invalid_argument

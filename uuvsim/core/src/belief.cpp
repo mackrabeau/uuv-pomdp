@@ -198,7 +198,7 @@ double FactoredBelief::likelihood(int q, const Obs& y, bool ignore_mask) const {
     const Model& m = *m_;
     if (y.pos_hint >= 0 && q != y.pos_hint) return 0.0;
     if (!ignore_mask && m.mask(q) != y.mask) return 0.0;
-    double lik = 1.0;
+    double lik = m.outside_likelihood(q, y);
     for (const auto& fe : m.footprint(q)) {
         const int rv = y.y[fe.off];
         if (rv < 0) continue;
@@ -328,6 +328,7 @@ Obs FactoredBelief::sample_observation(int a, Rng& rng) const {
         const int l = rng.categorical(&cells_[fe.cell * m.L], m.L);
         o.y[fe.off] = (int8_t)rng.categorical(m.rho_row(fe.off, l), m.L);
     }
+    for (int off : m.outside(p2)) o.y[off] = (int8_t)rng.categorical(m.rho_row(off, 0), m.L);
     return o;
 }
 
@@ -383,6 +384,7 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
         double Z = 0;
         for (int p = 0; p < nc; ++p) {
             const bool ok = (y.pos_hint < 0 || p == y.pos_hint) && (ignore || m.mask(p) == y.mask);
+            const double out_lik = ok ? m.outside_likelihood(p, y) : 0.0;
             for (int id = 0; id < num_maps_; ++id) {
                 double& v = out[(size_t)id * nc + p];
                 const double prior_v = P[(size_t)id * nc + p];
@@ -390,7 +392,7 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
                     v = 0.0;
                     continue;
                 }
-                double lik = 1.0;
+                double lik = out_lik;
                 const int8_t* M = &maps_[(size_t)id * nc];
                 for (const auto& fe : m.footprint(p)) {
                     const int rv = y.y[fe.off];
@@ -456,7 +458,7 @@ double RBPFBelief::likelihood(int i, int q, const Obs& y, bool ignore_mask) cons
     if (y.pos_hint >= 0 && q != y.pos_hint) return 0.0;
     if (!ignore_mask && m.mask(q) != y.mask) return 0.0;
     const double* map = &maps_[(size_t)i * m.num_cells * m.L];
-    double lik = 1.0;
+    double lik = m.outside_likelihood(q, y);
     for (const auto& fe : m.footprint(q)) {
         const int rv = y.y[fe.off];
         if (rv < 0) continue;

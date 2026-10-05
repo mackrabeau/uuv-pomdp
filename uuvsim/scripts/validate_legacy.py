@@ -32,16 +32,17 @@ def legacy_marginals(ss, belief):
     return pos, cells.reshape(ss.n, ss.n, ss.num_objects)
 
 
-def run_case(n, L, r, slip, eps, steps=20, seed=0):
+def run_case(n, L, r, slip, eps, steps=20, seed=0, water=False):
     lc = POMDPConfig(n=n, num_objects=L, detection_radius=r, slip_prob=slip, epsilon=eps,
-                     q_mine=1 / L, q_obj=1 / L)
+                     q_mine=1 / L, q_obj=1 / L, open_water=water)
     ss = StateSpace(lc)
     filt = NonlinearFilter(ss)
     q = make_prior(lc)
     p0 = (0, 0)
     b_py = filt.initial_belief(p0, q)
 
-    cfg = uuvsim.Config(n=n, L=L, r=r, slip=slip, eps=eps, p0=0, q=list(q))
+    cfg = uuvsim.Config(n=n, L=L, r=r, slip=slip, eps=eps, p0=0, q=list(q),
+                        boundary="water" if water else "clip")
     model = uuvsim.Model(cfg)
     assert model.offsets == [tuple(o) for o in ss.all_offsets], "offset order differs"
     assert model.actions == [tuple(int(v) for v in a) for a in ss.actions], "action order differs"
@@ -68,12 +69,14 @@ def run_case(n, L, r, slip, eps, steps=20, seed=0):
 def main():
     cases = [(2, 3, 1, 0.1, 0.1), (3, 2, 1, 0.2, 0.05), (3, 3, 1, 0.1, 0.01), (3, 2, 2, 0.3, 0.1)]
     ok = True
-    for n, L, r, slip, eps in cases:
-        for seed in range(3):
-            err = run_case(n, L, r, slip, eps, seed=seed)
-            status = "ok" if err < 1e-9 else "MISMATCH"
-            ok &= err < 1e-9
-            print(f"n={n} L={L} r={r} slip={slip} eps={eps} seed={seed}: max |diff| = {err:.2e}  {status}")
+    for water in (False, True):
+        for n, L, r, slip, eps in cases:
+            for seed in range(3):
+                err = run_case(n, L, r, slip, eps, seed=seed, water=water)
+                status = "ok" if err < 1e-9 else "MISMATCH"
+                ok &= err < 1e-9
+                print(f"{'water' if water else 'clip '} n={n} L={L} r={r} slip={slip} eps={eps} seed={seed}: "
+                      f"max |diff| = {err:.2e}  {status}")
     print("legacy agreement:", "PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
 

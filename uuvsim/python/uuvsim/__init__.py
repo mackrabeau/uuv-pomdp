@@ -16,6 +16,7 @@ from ._core import (  # noqa: F401
     Episode,
     InfoMeasure,
     Model,
+    Planner,
     exact_state_count,
     net_forward,
     policy_kinds,

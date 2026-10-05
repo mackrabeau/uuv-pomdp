@@ -3,8 +3,10 @@
 // planners where the search stops (receding-horizon leaves, MCTS rollouts).
 //
 //   none       V = 0 (pure lookahead; the original behaviour)
-//   heuristic  hand-written: remaining uncertainty, discounted by travel time
 //   net        learned CNN value function (trained by scripts/train_value.py)
+//
+// (A hand-written heuristic evaluator was tried and removed: it never beat
+// "none" and was fragile to tune.)
 //
 // The CNN is fully convolutional with a SUM over cells at the end, so the
 // same weights apply to any grid size and the value scales with the grid.
@@ -33,19 +35,9 @@ public:
     virtual const char* name() const = 0;
 };
 
-// Built from cfg.eval / cfg.value_net / cfg.heur_scale. Returns nullptr for "none".
+// Built from cfg.eval / cfg.value_net. Returns nullptr for "none".
 // Network files are loaded once per path and shared.
 std::shared_ptr<const Evaluator> make_evaluator(const Model& m);
-
-class HeuristicEvaluator final : public Evaluator {
-public:
-    explicit HeuristicEvaluator(const Model& m) : m_(m) {}
-    double value(const FactoredBelief& b) const override;
-    const char* name() const override { return "heuristic"; }
-
-private:
-    const Model& m_;
-};
 
 class ValueNet final : public Evaluator {
 public:

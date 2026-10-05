@@ -136,6 +136,46 @@ static void test_rbpf_vs_exact() {
     CHECK(worst_pf < 0.08, "rbpf too far from exact: %g", worst_pf);
 }
 
+// Open water: the grid edge no longer reveals position, so even 3x3 has
+// genuine localisation uncertainty; filters must still match the exact one.
+static void test_open_water() {
+    std::printf("open-water boundary: real ambiguity on 3x3, rbpf ~ exact\n");
+    for (std::string bnd : {"clip", "water"}) {
+        Config c;
+        c.n = 3;
+        c.r = 1;
+        c.L = 2;
+        c.slip = 0.2;
+        c.eps = 0.1;
+        c.p0 = 4;
+        c.boundary = bnd;
+        c.particles = 4000;
+        Model m(c);
+        double max_hpos = 0, worst = 0;
+        for (int ep = 0; ep < 3; ++ep) {
+            auto ex = make_belief("exact", m, c.p0);
+            auto pf = make_belief("rbpf", m, c.p0);
+            Rng rng(300 + ep), frng(400 + ep);
+            auto map = m.sample_map(rng);
+            int pos = c.p0;
+            for (int t = 0; t < 15; ++t) {
+                const int a = rng.below(Model::num_actions);
+                pos = m.sample_next(pos, a, rng);
+                Obs y = m.sample_observation(map, pos, rng);
+                CHECK(bnd == "clip" || y.mask == (uint64_t(1) << m.obs_len) - 1, "water: every offset reads");
+                ex->update(a, y, frng);
+                pf->update(a, y, frng);
+                max_hpos = std::max(max_hpos, shannon_pos(ex->pos_marginal()));
+                worst = std::max(worst, tv(ex->pos_marginal(), pf->pos_marginal()));
+            }
+        }
+        std::printf("    %s: max H(pos) under exact filter %.3f, worst rbpf pos TV %.4f\n", bnd.c_str(), max_hpos, worst);
+        if (bnd == "clip") CHECK(max_hpos < 1e-9, "clip on 3x3 should reveal position");
+        if (bnd == "water") CHECK(max_hpos > 0.1, "water should leave position uncertain");
+        CHECK(worst < 0.08, "rbpf too far from exact (%s)", bnd.c_str());
+    }
+}
+
 static void test_policies_and_episode() {
     std::printf("policies + episode determinism\n");
     Config c;
@@ -216,8 +256,8 @@ static void test_value_net_file() {
 }
 
 static void test_search_extensions() {
-    std::printf("evaluators + search extensions run\n");
-    for (std::string ev : {"none", "heuristic"}) {
+    std::printf("search extensions run\n");
+    for (std::string ev : {"none"}) {
         Config c;
         c.n = 10;
         c.horizon = 10;
@@ -238,6 +278,7 @@ int main() {
     test_model();
     test_known_position_agreement();
     test_rbpf_vs_exact();
+    test_open_water();
     test_policies_and_episode();
     test_lawnmower_coverage();
     test_value_net_file();

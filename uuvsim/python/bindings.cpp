@@ -78,6 +78,13 @@ struct PyBelief {
     Rng rng;
 };
 
+// Policy bound with its Model, usable on any Belief built from an equal config
+struct PyPlanner {
+    std::shared_ptr<Model> model;
+    std::unique_ptr<Policy> p;
+    Rng rng;
+};
+
 }  // namespace
 
 PYBIND11_MODULE(_core, mod) {
@@ -131,7 +138,7 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("rh_prune", &Config::rh_prune)
         .def_readwrite("eval", &Config::eval)
         .def_readwrite("value_net", &Config::value_net)
-        .def_readwrite("heur_scale", &Config::heur_scale)
+        .def_readwrite("boundary", &Config::boundary)
         .def("validate", &Config::validate)
         .def("to_dict", [](const Config& c) {
             py::object o = py::cast(c);
@@ -140,7 +147,7 @@ PYBIND11_MODULE(_core, mod) {
                                   "lambda_mine", "lambda_obj", "beta", "horizon", "particles", "resample_threshold",
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
                                   "pw_k", "pw_alpha", "rollout_eps", "threads", "rh_time_ms", "rh_quiesce",
-                                  "rh_prune", "eval", "value_net", "heur_scale"})
+                                  "rh_prune", "eval", "value_net", "boundary"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
             return d;
@@ -209,6 +216,25 @@ PYBIND11_MODULE(_core, mod) {
              [](const PyBelief& pb) { return grid(pb.b->cell_marginals(), pb.model->n, pb.model->L); })
         .def_property_readonly("fallbacks", [](const PyBelief& pb) { return pb.b->fallbacks(); })
         .def_property_readonly("name", [](const PyBelief& pb) { return std::string(pb.b->name()); });
+
+    py::class_<PyPlanner>(mod, "Planner")
+        .def(py::init([](const Config& c, const std::string& kind, uint64_t seed) {
+                 auto pp = std::make_unique<PyPlanner>();
+                 pp->model = std::make_shared<Model>(c);
+                 pp->p = make_policy(kind, *pp->model);
+                 pp->rng.reseed(seed);
+                 return pp;
+             }),
+             py::arg("config"), py::arg("kind"), py::arg("seed") = 0,
+             "A C++ policy that acts on a uuvsim.Belief (kinds: uuvsim.policy_kinds()).")
+        .def("act", [](PyPlanner& pp, const PyBelief& b) {
+                if (b.model->num_cells != pp.model->num_cells || b.model->L != pp.model->L)
+                    throw std::invalid_argument("planner and belief models differ");
+                py::gil_scoped_release nogil;
+                return pp.p->act(*b.b, pp.rng);
+            })
+        .def("reset", [](PyPlanner& pp) { pp.p->reset(); })
+        .def_property_readonly("name", [](const PyPlanner& pp) { return std::string(pp.p->name()); });
 
     py::class_<Episode>(mod, "Episode")
         .def(py::init<const Config&, const std::string&, const std::string&, uint64_t>(), py::arg("config"),

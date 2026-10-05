@@ -15,6 +15,7 @@ class StateSpace:
         self.slip_prob = config.slip_prob
         self.epsilon = config.epsilon
         self.actions = config.actions
+        self.open_water = getattr(config, "open_water", False)
 
         # enumerate the state space X = M x G
         self.maps = self.enumerate_maps()
@@ -93,16 +94,23 @@ class StateSpace:
 
     def delta(self):
         """Delta(p) = {delta : ||delta|| <= r, p + delta in G} per position,
-        stored as indices into all_offsets."""
+        stored as indices into all_offsets. With open_water every offset
+        produces a reading (cells beyond the grid are empty water)."""
 
         delta_p = {}
         for i in range(self.n):
             for j in range(self.n):
                 delta_p[(i, j)] = [
                     idx for idx, (di, dj) in enumerate(self.all_offsets)
-                    if 0 <= i + di < self.n and 0 <= j + dj < self.n
+                    if self.open_water or (0 <= i + di < self.n and 0 <= j + dj < self.n)
                 ]
         return delta_p
+
+    def label_at(self, M, i, j):
+        """True label of cell (i, j); 0 (water) beyond the grid."""
+        if 0 <= i < self.n and 0 <= j < self.n:
+            return M[i, j]
+        return 0
 
     # ==== transition kernel ====
 
@@ -191,7 +199,7 @@ class StateSpace:
         for idx in self.delta_p[tuple(p)]:
             di, dj = self.all_offsets[idx]
             d = self.d_ratio((di, dj))
-            true_class = M[p[0] + di, p[1] + dj]
+            true_class = self.label_at(M, p[0] + di, p[1] + dj)
             probs = [self.confusion(l, true_class, d) for l in range(self.num_objects)]
             y[idx] = rng.choice(self.num_objects, p=probs)
 
@@ -234,6 +242,6 @@ class StateSpace:
         for idx in idxs:
             di, dj = self.all_offsets[idx]
             d = self.d_ratio((di, dj))
-            prob *= self.confusion(int(y[idx]), M[p[0] + di, p[1] + dj], d)
+            prob *= self.confusion(int(y[idx]), self.label_at(M, p[0] + di, p[1] + dj), d)
         return prob
 

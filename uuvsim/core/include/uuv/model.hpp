@@ -52,9 +52,15 @@ public:
     // P(p' | p, u), sparse (center + in-bounds neighbours, zero entries dropped)
     const std::vector<Trans>& trans(int pos, int a) const { return trans_[pos * num_actions + a]; }
 
-    // in-bounds sensor offsets for a position, and their bitmask
+    // in-bounds sensor offsets for a position, and the bitmask of offsets
+    // that produce a reading (all offsets under boundary = "water")
     const std::vector<FootEntry>& footprint(int pos) const { return foot_[pos]; }
     uint64_t mask(int pos) const { return mask_[pos]; }
+
+    // boundary = "water": offsets that fall outside the grid (known water)
+    const std::vector<int>& outside(int pos) const { return outside_[pos]; }
+    // prod over outside offsets of rho(y_o | water); 1 under "clip"
+    double outside_likelihood(int pos, const Obs& y) const;
 
     // rho_delta(obs | true) for offset index `off`
     double rho(int off, int true_l, int obs_l) const { return rho_[(off * L + true_l) * L + obs_l]; }
@@ -81,6 +87,7 @@ private:
     std::vector<std::vector<Trans>> trans_;
     std::vector<std::vector<FootEntry>> foot_;
     std::vector<uint64_t> mask_;
+    std::vector<std::vector<int>> outside_;
     std::vector<std::vector<int>> prox_;
     std::vector<double> lambda_;
 };

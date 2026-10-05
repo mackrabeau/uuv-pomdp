@@ -32,8 +32,8 @@ void Config::validate() const {
     if (rh_depth < 1 || rh_samples < 1) throw std::invalid_argument("rh_depth, rh_samples must be >= 1");
     if (mcts_sims < 1 || mcts_depth < 1 || rollout_depth < 0) throw std::invalid_argument("mcts_sims, mcts_depth must be >= 1, rollout_depth >= 0");
     if (threads < 1) throw std::invalid_argument("threads must be >= 1");
-    if (eval != "none" && eval != "heuristic" && eval != "net")
-        throw std::invalid_argument("eval must be none, heuristic or net");
+    if (boundary != "clip" && boundary != "water") throw std::invalid_argument("boundary must be clip or water");
+    if (eval != "none" && eval != "net") throw std::invalid_argument("eval must be none or net");
     if (eval == "net" && value_net.empty()) throw std::invalid_argument("eval=net needs value_net");
 }
 
@@ -83,12 +83,20 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
 
     // footprints Delta(p)
     foot_.resize(num_cells);
+    outside_.resize(num_cells);
     mask_.assign(num_cells, 0);
+    const bool water = cfg_.boundary == "water";
     for (int k = 0; k < num_cells; ++k) {
         const int i = row(k), j = col(k);
         for (int o = 0; o < obs_len; ++o) {
             const int ii = i + offsets_[o].di, jj = j + offsets_[o].dj;
-            if (ii < 0 || ii >= n || jj < 0 || jj >= n) continue;
+            if (ii < 0 || ii >= n || jj < 0 || jj >= n) {
+                if (water) {
+                    outside_[k].push_back(o);
+                    mask_[k] |= (uint64_t(1) << o);
+                }
+                continue;
+            }
             foot_[k].push_back({o, cell(ii, jj)});
             mask_[k] |= (uint64_t(1) << o);
         }
@@ -155,11 +163,21 @@ int Model::sample_next(int pos, int a, Rng& rng) const {
     return t.back().pos;
 }
 
+double Model::outside_likelihood(int pos, const Obs& y) const {
+    double lik = 1.0;
+    for (int o : outside_[pos]) {
+        const int rv = y.y[o];
+        if (rv >= 0) lik *= rho(o, 0, rv);
+    }
+    return lik;
+}
+
 Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng) const {
     Obs o;
     o.y.assign(obs_len, -1);
     o.mask = mask_[pos];
     for (const auto& fe : foot_[pos]) o.y[fe.off] = (int8_t)rng.categorical(rho_row(fe.off, map[fe.cell]), L);
+    for (int off : outside_[pos]) o.y[off] = (int8_t)rng.categorical(rho_row(off, 0), L);
     if (cfg_.known_position) o.pos_hint = pos;
     return o;
 }

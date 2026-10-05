@@ -22,6 +22,7 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "eps") return D(c.eps);
     if (key == "p0") return I(c.p0);
     if (key == "known_position") { c.known_position = (val == "1" || val == "true"); return true; }
+    if (key == "boundary") { c.boundary = val; return true; }
     if (key == "d_min") return D(c.d_min);
     if (key == "lambda_exp") return D(c.lambda_exp);
     if (key == "lambda_mine") return D(c.lambda_mine);
@@ -51,7 +52,6 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "rh_prune") return D(c.rh_prune);
     if (key == "eval") { c.eval = val; return true; }
     if (key == "value_net") { c.value_net = val; c.eval = "net"; return true; }
-    if (key == "heur_scale") return D(c.heur_scale);
     return false;
 }
 

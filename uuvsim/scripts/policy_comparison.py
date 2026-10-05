@@ -27,6 +27,7 @@ import numpy as np
 
 import uuvsim
 from uuvsim.plots import plot_curves
+from uuvsim.stats import paired_diff
 
 PLOT_METRICS = ["hamming", "msee_pos", "map_accuracy", "disc_cost", "mine_exposure", "H_fact"]
 TABLE_METRICS = ["hamming", "map_accuracy", "msee_pos", "mine_exposure", "obj_exposure", "disc_cost", "plan_ms"]
@@ -45,7 +46,7 @@ def parse_value(v: str):
 
 def make_config(args, info: str) -> uuvsim.Config:
     cfg = uuvsim.Config(n=args.n, r=args.r, slip=args.slip, horizon=args.horizon,
-                        known_position=args.known_position, particles=args.particles,
+                        known_position=args.known_position, particles=args.particles, boundary=args.boundary,
                         threads=args.planner_threads)
     cfg.info = uuvsim.InfoMeasure.Rao if info == "rao" else uuvsim.InfoMeasure.Shannon
     for kv in args.set:
@@ -92,6 +93,7 @@ def main():
     ap.add_argument("--horizon", type=int, default=200)
     ap.add_argument("--particles", type=int, default=200)
     ap.add_argument("--known-position", action="store_true")
+    ap.add_argument("--boundary", default="clip", choices=["clip", "water"])
     ap.add_argument("--filter", default="rbpf", choices=["rbpf", "factored"])
     ap.add_argument("--policies", nargs="+", default=["random", "lawnmower", "greedy", "rh", "mcts"])
     ap.add_argument("--info", default="shannon", choices=["shannon", "rao", "both"])
@@ -101,6 +103,7 @@ def main():
     ap.add_argument("--planner-threads", type=int, default=1, help="MCTS root-parallel trees per episode")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE", help="override any Config field")
     ap.add_argument("--out", default="results/policy_comparison")
+    ap.add_argument("--ref", default="rh", help="reference policy for paired differences")
     ap.add_argument("--wandb", action="store_true")
     ap.add_argument("--project", default="uuv-pomdp")
     args = ap.parse_args()
@@ -135,9 +138,25 @@ def main():
         rows.append(row)
         print(line)
 
+    # paired differences vs the reference (same seeds -> same maps and noise)
+    if args.ref in results:
+        print(f"\npaired difference vs {args.ref} (policy - {args.ref}), 95% CI; * = CI excludes 0")
+        print(f"{'policy':<16}" + "".join(f"{m:>18}" for m in ("disc_cost", "hamming", "mine_exposure")))
+        ref = results[args.ref]
+        for name, logs in results.items():
+            if name == args.ref:
+                continue
+            line = f"{name:<16}"
+            for m in ("disc_cost", "hamming", "mine_exposure"):
+                pd = paired_diff([l[m][-1] for l in logs], [l[m][-1] for l in ref])
+                line += f"{pd['diff']:>10.2f} ±{pd['ci']:<5.1f}{'*' if pd['significant'] else ' '}"
+                next(r for r in rows if r["policy"] == name)[f"{m}_diff_vs_{args.ref}"] = pd["diff"]
+                next(r for r in rows if r["policy"] == name)[f"{m}_diff_ci"] = pd["ci"]
+            print(line)
+
     tag = f"n{args.n}_r{args.r}_slip{args.slip}{'_known' if args.known_position else ''}"
     with open(os.path.join(args.out, f"summary_{tag}.csv"), "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        w = csv.DictWriter(fh, fieldnames=sorted({k for r in rows for k in r}, key=lambda k: (k != "policy", k)))
         w.writeheader()
         w.writerows(rows)
     np.savez_compressed(os.path.join(args.out, f"curves_{tag}.npz"),

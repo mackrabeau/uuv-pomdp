@@ -35,10 +35,8 @@ a quantized belief-MDP offline. Both grow exponentially in n. Here:
 
   Planners work on the factored projection of the current belief, which is
   cheap to copy inside the search tree.
-* **Leaf evaluation** (`--eval none|heuristic|net`). Where the search stops,
+* **Leaf evaluation** (`--eval none|net`). Where the search stops,
   the planners add V(π), an estimate of the optimal cost-to-go:
-  * `heuristic`: hand-written. Remaining uncertainty outside the sensor's
-    reach, discounted by travel time.
   * `net`: a learned CNN trained by `scripts/train_value.py` (fitted value
     iteration with n-step targets and 8-fold square-symmetry augmentation).
     It is fully convolutional with a sum over cells, so one weights file
@@ -83,7 +81,8 @@ pip install wandb               # optional
 python uuvsim/scripts/policy_comparison.py --episodes 16
 python uuvsim/scripts/policy_comparison.py --info both --wandb
 python uuvsim/scripts/compare_filters.py                # approximation error vs exact
-python uuvsim/scripts/validate_legacy.py                # C++ exact == legacy Python filter
+python uuvsim/scripts/validate_legacy.py                # C++ exact == legacy Python filter (clip + water)
+python uuvsim/scripts/compare_exact_vi.py               # planners vs quantized exact VI (Thm 2.3), toy grid
 pip install torch                                       # for the learned evaluator
 python uuvsim/scripts/train_value.py --wandb            # writes models/value_best.bin
 python uuvsim/scripts/policy_comparison.py --policies rh --set eval=net value_net=models/value_best.bin rh_depth=1
@@ -123,6 +122,28 @@ uuv_viz [--policy mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
 
 Any `Config` field can be passed as `--field value`, for example `--info rao`
 or `--known_position 1`.
+
+## Boundary model
+
+`boundary="clip"` (default) is the paper's Δ(p): offsets beyond the grid
+give no reading. The clipping pattern then reveals the position whenever
+n < 2r+2, so toy grids are not really SLAM. `boundary="water"` treats the
+area beyond the grid as open water: every offset reads, out-of-grid cells
+as label 0 through ρ. Use it for toy-grid experiments (`compare_exact_vi.py`
+uses it by default; `compare_filters.py --boundary water --n 3`). The legacy
+Python model has the same option (`POMDPConfig(open_water=True)`).
+
+## Python planners on arbitrary beliefs
+
+```python
+planner = uuvsim.Planner(cfg, "rh", seed=0)
+belief = uuvsim.Belief(uuvsim.Model(cfg), "exact", cfg.p0)
+a = planner.act(belief)
+```
+
+Every comparison script reports **paired** differences: all policies run
+on the same seeds, so they face the same maps and noise
+(`uuvsim/python/uuvsim/stats.py`).
 
 ## Parameters
 

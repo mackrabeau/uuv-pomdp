@@ -15,6 +15,9 @@ class POMDPConfig:
     slip_prob: float = 0.01           # zeta: transition slip probability
     epsilon: float = 0.01             # confusion-matrix noise
     actions: list = field(default_factory=_default_actions)
+    open_water: bool = False          # True: offsets beyond the grid read empty
+                                      # water through the confusion model, so the
+                                      # grid edge no longer reveals the position
 
     # ==== belief-MDP stage cost ====
     d_min: float = 1.0                # unsafe proximity distance

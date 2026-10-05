@@ -32,7 +32,8 @@ def tv(a, b):
 
 
 def run(args):
-    cfg = uuvsim.Config(n=args.n, L=args.L, r=args.r, slip=args.slip, eps=args.eps, p0=args.p0)
+    cfg = uuvsim.Config(n=args.n, L=args.L, r=args.r, slip=args.slip, eps=args.eps, p0=args.p0,
+                        boundary=args.boundary)
     states = uuvsim.exact_state_count(cfg)
     print(f"exact state space |X| = {states:,}")
     model = uuvsim.Model(cfg)
@@ -82,6 +83,8 @@ def main():
     ap.add_argument("--slip", type=float, default=0.2)
     ap.add_argument("--eps", type=float, default=0.1)
     ap.add_argument("--p0", type=int, default=5)
+    ap.add_argument("--boundary", default="clip", choices=["clip", "water"],
+                    help="water: grid edge no longer reveals position (allows n=3 toy grids)")
     ap.add_argument("--episodes", type=int, default=30)
     ap.add_argument("--steps", type=int, default=30)
     ap.add_argument("--particles", type=int, nargs="+", default=[10, 50, 200, 1000])
@@ -101,7 +104,7 @@ def main():
                       "max_pos_tv": float(d["pos_tv"].max())}
         print(f"{f:<14}{summary[f]['mean_pos_tv']:>14.4f}{summary[f]['mean_cell_tv']:>14.4f}"
               f"{summary[f]['max_pos_tv']:>12.4f}")
-    tag = f"n{args.n}_L{args.L}_r{args.r}"
+    tag = f"n{args.n}_L{args.L}_r{args.r}_{args.boundary}"
     with open(os.path.join(args.out, f"filter_error_{tag}.json"), "w") as fh:
         json.dump({"config": vars(args), "summary": summary}, fh, indent=2)
     plot_curves(res, ["pos_tv", "cell_tv"], os.path.join(args.out, f"filter_error_{tag}.png"),

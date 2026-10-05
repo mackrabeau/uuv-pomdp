@@ -54,8 +54,9 @@ def _cache_key(config):
         config.vi_tol, config.vi_max_iter,
     )
     tag = hashlib.md5(repr(params).encode()).hexdigest()[:8]
+    water = "_water" if getattr(config, "open_water", False) else ""
     return (f"n{config.n}_r{config.detection_radius}"
-            f"_L{config.num_objects}_N{config.N_res}_{tag}")
+            f"_L{config.num_objects}_N{config.N_res}{water}_{tag}")
 
 
 def _wandb_run():
