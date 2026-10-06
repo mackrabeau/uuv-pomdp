@@ -17,6 +17,7 @@
 // marginals (n^2 * L, cell-major), which is what costs, metrics, planners
 // and the viewer consume.
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -36,6 +37,15 @@ public:
     virtual const char* name() const = 0;
     // weighted position hypotheses (particles for the RBPF, support otherwise)
     virtual void particles(std::vector<std::pair<int, double>>& out) const;
+    // E_pi[ sum_{p'} T(p'|p,a) f(p', map) ], where f sees the map as per-cell
+    // label probabilities (n^2 x L). Evaluated on the JOINT belief where the
+    // filter has one (exact: per map; RBPF: per particle, with that particle's
+    // own map), so the position-map coupling is kept. The default (and the
+    // factored filter) uses marginals, i.e. treats position and map as
+    // independent. Used for the safety cost and the strike probability.
+    using CellFn = std::function<double(int, const double*)>;
+    virtual double expect_next(const Model& m, int a, const CellFn& f) const;
+
     // number of updates where no hypothesis explained y (soft fallback used)
     int fallbacks() const { return fallbacks_; }
 
@@ -52,8 +62,13 @@ double shannon_pos(const std::vector<double>& pos);
 double shannon_cells(const std::vector<double>& cells, int L);
 double rao_cells(const std::vector<double>& cells, int L);
 
-// ---- safety cost c_safe(pi, u) (paper eq. 20) on the marginals ----
+// ---- safety cost c_safe(pi, u) (paper eq. 20 + strike term) ----
+// on the marginals (approximation: position and map independent)
 double safety_cost(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells, int a);
+// on the joint belief (exact for ExactBelief, per-particle for RBPFBelief)
+double safety_cost_joint(const Model& m, const Belief& b, int a);
+// P(the cell reached after action a holds a mine), on the joint belief
+double strike_prob(const Model& m, const Belief& b, int a);
 
 // ------------------------------------------------------------------------
 
@@ -99,6 +114,7 @@ public:
     const std::vector<double>& pos_marginal() const override { return pos_; }
     const std::vector<double>& cell_marginals() const override { return cells_; }
     const char* name() const override { return "exact"; }
+    double expect_next(const Model& m, int a, const CellFn& f) const override;
 
     // joint belief B[map * n^2 + pos], maps in base-L with cell 0 most significant
     const std::vector<double>& joint() const { return B_; }
@@ -124,6 +140,7 @@ public:
     const std::vector<double>& pos_marginal() const override;
     const std::vector<double>& cell_marginals() const override;
     const char* name() const override { return "rbpf"; }
+    double expect_next(const Model& m, int a, const CellFn& f) const override;
     void particles(std::vector<std::pair<int, double>>& out) const override;
 
     int num_particles() const { return K_; }

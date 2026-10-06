@@ -28,6 +28,9 @@ void Config::validate() const {
     if (p0 < 0 || p0 >= n * n) throw std::invalid_argument("p0 out of grid");
     if (beta <= 0 || beta >= 1) throw std::invalid_argument("beta must be in (0,1)");
     if (strike_mine < 0 || strike_obj < 0) throw std::invalid_argument("strike costs must be >= 0");
+    if (safety_eval != "exact_root" && safety_eval != "marginal")
+        throw std::invalid_argument("safety_eval must be exact_root or marginal");
+    if (shield_delta < 0 || shield_delta > 1) throw std::invalid_argument("shield_delta must be in [0,1]");
     if (particles < 1) throw std::invalid_argument("particles must be >= 1");
     if ((2 * r + 1) * (2 * r + 1) > 64) throw std::invalid_argument("r too large for 64-bit offset mask");
     if (rh_depth < 1 || rh_samples < 1) throw std::invalid_argument("rh_depth, rh_samples must be >= 1");
@@ -115,7 +118,8 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
                 if (q != c) nb.push_back(q);
             }
             auto& t = trans_[p * num_actions + a];
-            if (nb.empty() || cfg_.slip == 0.0) {
+            const bool hold = cfg_.stay_no_slip && actions_[a].di == 0 && actions_[a].dj == 0;
+            if (nb.empty() || cfg_.slip == 0.0 || hold) {
                 t.push_back({c, 1.0});
                 continue;
             }

@@ -25,7 +25,8 @@ struct StepRecord {
     double map_accuracy = 0;  // fraction of cells whose argmax label is correct
     double H_fact = 0, H_pos = 0, rao = 0;
     // costs of the step that led here
-    double c_safe = 0;        // expected safety cost c_safe(pi_{t-1}, u)
+    double c_safe = 0;        // expected safety cost c_safe(pi_{t-1}, u), joint belief
+    double p_strike = 0;      // P(mine at the cell reached | pi_{t-1}, u): the risk taken
     double c_exp = 0;         // realised lambda_exp * (I(pi_t) - I(pi_{t-1}))
     double cost = 0;          // c_safe + c_exp
     double disc_cost = 0;     // cumulative sum beta^s cost_s
@@ -70,6 +71,7 @@ private:
     int t_ = 0;
     double disc_ = 1.0;
     double I_ = 0;
+    double p_strike_ = 0;
     std::vector<int> path_;
     std::vector<StepRecord> log_;
     Obs last_obs_;

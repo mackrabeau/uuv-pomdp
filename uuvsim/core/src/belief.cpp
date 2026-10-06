@@ -101,6 +101,25 @@ double safety_cost(const Model& m, const std::vector<double>& pos, const std::ve
     return c;
 }
 
+double Belief::expect_next(const Model& m, int a, const CellFn& f) const {
+    const auto& pos = pos_marginal();
+    const auto& cells = cell_marginals();
+    double v = 0;
+    for (int p = 0; p < m.num_cells; ++p) {
+        if (pos[p] <= 0) continue;
+        for (const auto& t : m.trans(p, a)) v += pos[p] * t.prob * f(t.pos, cells.data());
+    }
+    return v;
+}
+
+double safety_cost_joint(const Model& m, const Belief& b, int a) {
+    return b.expect_next(m, a, [&](int q, const double* cells) { return m.hazard(q, cells); });
+}
+
+double strike_prob(const Model& m, const Belief& b, int a) {
+    return b.expect_next(m, a, [&](int q, const double* cells) { return cells[q * m.L + 1]; });
+}
+
 std::unique_ptr<Belief> make_belief(const std::string& kind, const Model& m, int p0) {
     if (kind == "exact") return std::make_unique<ExactBelief>(m, p0);
     if (kind == "factored") return std::make_unique<FactoredBelief>(m, p0);
@@ -411,6 +430,27 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
     marginals();
 }
 
+double ExactBelief::expect_next(const Model& m, int a, const CellFn& f) const {
+    // per map: one-hot cells, so f sees that map exactly
+    const int nc = m.num_cells, L = m.L;
+    std::vector<double> onehot((size_t)nc * L);
+    double v = 0;
+    for (int id = 0; id < num_maps_; ++id) {
+        const double* b = &B_[(size_t)id * nc];
+        bool any = false;
+        for (int p = 0; p < nc && !any; ++p) any = b[p] > 0;
+        if (!any) continue;
+        std::fill(onehot.begin(), onehot.end(), 0.0);
+        const int8_t* M = &maps_[(size_t)id * nc];
+        for (int k = 0; k < nc; ++k) onehot[(size_t)k * L + M[k]] = 1.0;
+        for (int p = 0; p < nc; ++p) {
+            if (b[p] <= 0) continue;
+            for (const auto& t : m.trans(p, a)) v += b[p] * t.prob * f(t.pos, onehot.data());
+        }
+    }
+    return v;
+}
+
 void ExactBelief::marginals() {
     const Model& m = *m_;
     const int nc = m.num_cells;
@@ -551,6 +591,18 @@ void RBPFBelief::update(int a, const Obs& y, Rng& rng) {
         std::fill(w_.begin(), w_.end(), step);
     }
     dirty_ = true;
+}
+
+double RBPFBelief::expect_next(const Model& m, int a, const CellFn& f) const {
+    // per particle, with that particle's own map (keeps position-map coupling)
+    const size_t stride = (size_t)m.num_cells * m.L;
+    double v = 0;
+    for (int i = 0; i < K_; ++i) {
+        if (w_[i] <= 0) continue;
+        const double* map = &maps_[(size_t)i * stride];
+        for (const auto& t : m.trans(pos_[i], a)) v += w_[i] * t.prob * f(t.pos, map);
+    }
+    return v;
 }
 
 double RBPFBelief::ess() const {

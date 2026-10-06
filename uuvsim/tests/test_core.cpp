@@ -176,6 +176,64 @@ static void test_open_water() {
     }
 }
 
+// Safety on the joint belief: the particle filter's per-particle strike
+// probability must track the exact one better than the marginal estimate.
+static void test_joint_safety() {
+    std::printf("joint-belief strike probability: rbpf ~ exact, marginal biased\n");
+    Config c = tiny(false);
+    Model m(c);
+    double err_joint = 0, err_marg = 0, gap = 0;
+    int n = 0;
+    for (int ep = 0; ep < 4; ++ep) {
+        auto ex = make_belief("exact", m, c.p0);
+        auto pf = make_belief("rbpf", m, c.p0);
+        Rng rng(500 + ep), frng(600 + ep);
+        auto map = m.sample_map(rng);
+        int pos = c.p0;
+        for (int t = 0; t < 15; ++t) {
+            const int a = rng.below(Model::num_actions);
+            pos = m.sample_next(pos, a, rng);
+            Obs y = m.sample_observation(map, pos, rng);
+            ex->update(a, y, frng);
+            pf->update(a, y, frng);
+            for (int b = 0; b < Model::num_actions; ++b) {
+                const double truth = strike_prob(m, *ex, b);
+                const double marg = ex->Belief::expect_next(m, b, [&](int q, const double* cl) { return cl[q * m.L + 1]; });
+                err_joint += std::abs(strike_prob(m, *pf, b) - truth);
+                err_marg += std::abs(marg - truth);
+                gap = std::max(gap, std::abs(marg - truth));
+                ++n;
+            }
+        }
+    }
+    std::printf("    mean |error| vs exact joint: rbpf-joint %.4f  marginal %.4f  (worst marginal %.3f)\n",
+                err_joint / n, err_marg / n, gap);
+    CHECK(err_joint < err_marg, "rbpf joint estimate should beat the marginal one");
+}
+
+static void test_stay_and_shield() {
+    std::printf("stay_no_slip + shield\n");
+    Config c;
+    c.n = 8;
+    c.stay_no_slip = true;
+    Model m(c);
+    for (int p = 0; p < m.num_cells; ++p) CHECK(m.trans(p, m.action_index(0, 0)).size() == 1, "stay must not slip");
+
+    Config d;
+    d.n = 12;
+    d.horizon = 60;
+    d.q = {0.9, 0.05, 0.05};
+    d.shield_delta = 0.01;
+    for (std::string pol : {"random", "lawnmower", "greedy", "rh"}) {
+        Episode ep(d, "rbpf", pol, 11);
+        ep.run();
+        int over = 0;
+        for (const auto& r : ep.log()) over += r.p_strike > d.shield_delta + 1e-12;
+        // the shield may only be violated when no action meets the bound
+        CHECK(over <= 3, "%s: %d steps above delta", pol.c_str(), over);
+    }
+}
+
 static void test_policies_and_episode() {
     std::printf("policies + episode determinism\n");
     Config c;
@@ -279,6 +337,8 @@ int main() {
     test_known_position_agreement();
     test_rbpf_vs_exact();
     test_open_water();
+    test_joint_safety();
+    test_stay_and_shield();
     test_policies_and_episode();
     test_lawnmower_coverage();
     test_value_net_file();

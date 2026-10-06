@@ -134,6 +134,18 @@ d_min) are reported separately. See paper.md §2d / §5c for the trade-off:
 under the uniform prior no policy is safe, because slip alone lands the UUV
 on mines.
 
+### Constraints and station keeping
+
+* `safety_eval=exact_root` (default): the executed action's safety cost
+  and strike probability are computed on the joint belief, per particle
+  with its own map, not on marginals.
+* `shield_delta=δ`: only actions with P(mine at the next cell) ≤ δ are
+  allowed (a per-step chance constraint).
+* `scripts/safety_constraints.py`: compares the shield with a Lagrangian
+  constrained POMDP (budget on discounted mine strikes, multiplier tuned by
+  dual ascent), with mine terms in the cost on, partly on, or off.
+* `stay_no_slip=true`: the "stay" action holds position exactly.
+
 ## Boundary model
 
 `boundary="clip"` (default) is the paper's Δ(p): offsets beyond the grid

@@ -17,6 +17,7 @@ struct Config {
     int L = 3;                   // labels: 0 empty, 1 mine, 2 object
     std::vector<double> q;       // map prior q(l); empty -> uniform 1/L
     double slip = 0.1;           // zeta: transition slip probability
+    bool stay_no_slip = false;   // "stay" holds position exactly (station keeping)
     double eps = 0.01;           // confusion-matrix noise
     int p0 = 0;                  // start cell index i*n + j (known exactly)
     bool known_position = false; // benchmark switch: true position revealed
@@ -43,6 +44,17 @@ struct Config {
     // neighbourhood), see paper.md.
     double strike_mine = 300.0;
     double strike_obj = 30.0;
+
+    // ==== safety evaluation and constraints ====
+    // how planners evaluate the safety cost of the action they execute:
+    //   "exact_root"  on the joint belief (per particle) at the root of the
+    //                 search; deeper nodes use the factored projection
+    //   "marginal"    marginals everywhere (position-map coupling ignored)
+    std::string safety_eval = "exact_root";
+    // per-step chance constraint ("shield"): only actions with
+    // P(next cell is a mine) <= shield_delta are allowed (0 = off). If none
+    // qualify, the least risky action is taken.
+    double shield_delta = 0.0;
     double beta = 0.98;
     InfoMeasure info = InfoMeasure::Shannon;  // H_fact or Rao
 

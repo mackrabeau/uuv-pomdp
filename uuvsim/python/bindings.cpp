@@ -42,6 +42,7 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["H_pos"] = col([](const StepRecord& r) { return r.H_pos; });
     d["rao"] = col([](const StepRecord& r) { return r.rao; });
     d["c_safe"] = col([](const StepRecord& r) { return r.c_safe; });
+    d["p_strike"] = col([](const StepRecord& r) { return r.p_strike; });
     d["c_exp"] = col([](const StepRecord& r) { return r.c_exp; });
     d["cost"] = col([](const StepRecord& r) { return r.cost; });
     d["disc_cost"] = col([](const StepRecord& r) { return r.disc_cost; });
@@ -123,6 +124,9 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("beta", &Config::beta)
         .def_readwrite("strike_mine", &Config::strike_mine)
         .def_readwrite("strike_obj", &Config::strike_obj)
+        .def_readwrite("stay_no_slip", &Config::stay_no_slip)
+        .def_readwrite("safety_eval", &Config::safety_eval)
+        .def_readwrite("shield_delta", &Config::shield_delta)
         .def_readwrite("info", &Config::info)
         .def_readwrite("horizon", &Config::horizon)
         .def_readwrite("particles", &Config::particles)
@@ -149,7 +153,7 @@ PYBIND11_MODULE(_core, mod) {
             py::object o = py::cast(c);
             py::dict d;
             for (const char* k : {"n", "r", "L", "q", "slip", "eps", "p0", "known_position", "d_min", "lambda_exp",
-                                  "lambda_mine", "lambda_obj", "strike_mine", "strike_obj", "beta", "horizon", "particles", "resample_threshold",
+                                  "lambda_mine", "lambda_obj", "strike_mine", "strike_obj", "stay_no_slip", "safety_eval", "shield_delta", "beta", "horizon", "particles", "resample_threshold",
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
                                   "pw_k", "pw_alpha", "rollout_eps", "threads", "rh_time_ms", "rh_quiesce",
                                   "rh_prune", "eval", "value_net", "boundary", "initial_scan"})
@@ -220,7 +224,13 @@ PYBIND11_MODULE(_core, mod) {
         .def("cell_marginals",
              [](const PyBelief& pb) { return grid(pb.b->cell_marginals(), pb.model->n, pb.model->L); })
         .def_property_readonly("fallbacks", [](const PyBelief& pb) { return pb.b->fallbacks(); })
-        .def_property_readonly("name", [](const PyBelief& pb) { return std::string(pb.b->name()); });
+        .def_property_readonly("name", [](const PyBelief& pb) { return std::string(pb.b->name()); })
+        .def("strike_prob", [](const PyBelief& pb, int a) { return strike_prob(*pb.model, *pb.b, a); },
+             "P(next cell is a mine | action) on the joint belief")
+        .def("strike_prob_marginal", [](const PyBelief& pb, int a) {
+                return pb.b->Belief::expect_next(*pb.model, a,
+                    [&](int q, const double* c) { return c[q * pb.model->L + 1]; });
+            }, "same, but on the marginals (position-map coupling ignored)");
 
     py::class_<PyPlanner>(mod, "Planner")
         .def(py::init([](const Config& c, const std::string& kind, uint64_t seed) {

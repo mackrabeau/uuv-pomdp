@@ -28,10 +28,43 @@ int argmin_ties(const double* q, int n, Rng& rng) {
 
 // ----------------------------------------------------------------------
 
+// Shield for baselines without their own lookahead: keep the intended action
+// if allowed, else the allowed action whose intended cell is closest to the
+// intended one (ties: lower strike probability).
+int shield_action(const Model& m, const RootSafety& rs, int est, int intended) {
+    if (rs.allowed[intended]) return intended;
+    const int ti = m.row(m.tau(est, intended)), tj = m.col(m.tau(est, intended));
+    int best = -1;
+    for (int a = 0; a < Model::num_actions; ++a) {
+        if (!rs.allowed[a]) continue;
+        if (best < 0) {
+            best = a;
+            continue;
+        }
+        auto dist = [&](int x) {
+            const int q = m.tau(est, x);
+            return std::max(std::abs(m.row(q) - ti), std::abs(m.col(q) - tj));
+        };
+        if (dist(a) < dist(best) || (dist(a) == dist(best) && rs.pstrike[a] < rs.pstrike[best])) best = a;
+    }
+    return best;
+}
+
 class RandomPolicy final : public Policy {
 public:
-    int act(const Belief&, Rng& rng) override { return rng.below(Model::num_actions); }
+    explicit RandomPolicy(const Model& m) : m_(m) {}
+    int act(const Belief& b, Rng& rng) override {
+        if (m_.cfg().shield_delta <= 0) return rng.below(Model::num_actions);
+        const RootSafety rs = root_safety(m_, b, to_factored(m_, b));
+        int ok[Model::num_actions], n = 0;
+        for (int a = 0; a < Model::num_actions; ++a)
+            if (rs.allowed[a]) ok[n++] = a;
+        return ok[rng.below(n)];
+    }
     const char* name() const override { return "random"; }
+
+private:
+    const Model& m_;
 };
 
 // ----------------------------------------------------------------------
@@ -57,7 +90,9 @@ public:
         const auto& pos = b.pos_marginal();
         const int est = int(std::max_element(pos.begin(), pos.end()) - pos.begin());
         if (est == wps_[idx_]) idx_ = (idx_ + 1) % wps_.size();
-        return step_toward(m_, est, wps_[idx_]);
+        const int a = step_toward(m_, est, wps_[idx_]);
+        if (m_.cfg().shield_delta <= 0) return a;
+        return shield_action(m_, root_safety(m_, b, to_factored(m_, b)), est, a);
     }
     const char* name() const override { return "lawnmower"; }
     void reset() override { idx_ = 0; }
@@ -78,10 +113,11 @@ public:
     int act(const Belief& b, Rng& rng) override {
         const Config& c = m_.cfg();
         const FactoredBelief fb = to_factored(m_, b);
+        const RootSafety rs = root_safety(m_, b, fb);
         const uint64_t seed = rng.next();
         int best = 0;
         if (c.rh_time_ms <= 0 || depth_ == 1) {
-            value(fb, depth_, seed, &best, rng, true, false);
+            value(fb, depth_, seed, &best, rng, true, false, &rs);
             return best;
         }
         // iterative deepening: go one ply deeper while the predicted cost of
@@ -92,7 +128,7 @@ public:
         for (int d = 1; d <= 8; ++d) {
             const auto t1 = clk::now();
             int a = 0;
-            value(fb, d, seed, &a, rng, true, false);
+            value(fb, d, seed, &a, rng, true, false, &rs);
             best = a;
             const double el = std::chrono::duration<double, std::milli>(clk::now() - t1).count();
             const double total = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
@@ -112,8 +148,10 @@ private:
     //  * below the root, clearly unsafe actions can be pruned (rh_prune)
     //  * a leaf whose position belief is still "noisy" is extended one ply
     //    (quiescence, rh_quiesce)
+    //  * at the root, the safety cost comes from the joint belief and actions
+    //    outside the shield are excluded (RootSafety)
     double value(const FactoredBelief& b, int d, uint64_t seed, int* best_a, Rng& tie, bool root,
-                 bool extended) const {
+                 bool extended, const RootSafety* rs = nullptr) const {
         const Config& c = m_.cfg();
         constexpr int A = Model::num_actions;
         const double Ib = b.info(c.info);
@@ -135,10 +173,14 @@ private:
         double safe[A], q[A];
         double min_safe = std::numeric_limits<double>::infinity();
         for (int a = 0; a < A; ++a)
-            if (rep[a] == a) min_safe = std::min(min_safe, safe[a] = b.safety(a));
+            if (rep[a] == a) min_safe = std::min(min_safe, safe[a] = (rs ? rs->safe[a] : b.safety(a)));
 
         for (int a = 0; a < A; ++a) {
             if (rep[a] != a) continue;
+            if (rs && !rs->allowed[a]) {
+                q[a] = std::numeric_limits<double>::infinity();
+                continue;
+            }
             if (!root && c.rh_prune > 0 && safe[a] > min_safe + c.rh_prune) {
                 q[a] = std::numeric_limits<double>::infinity();
                 continue;
@@ -177,8 +219,8 @@ private:
 
 class MctsTree {
 public:
-    MctsTree(const Model& m, FactoredBelief root, std::shared_ptr<const Evaluator> ev)
-        : m_(m), c_(m.cfg()), eval_(std::move(ev)) {
+    MctsTree(const Model& m, FactoredBelief root, std::shared_ptr<const Evaluator> ev, const RootSafety* rs)
+        : m_(m), c_(m.cfg()), eval_(std::move(ev)), rs_(rs) {
         const double I = root.info(c_.info);
         nodes_.emplace_back(std::move(root), I);
     }
@@ -211,21 +253,25 @@ private:
         ANode act[Model::num_actions];
     };
 
-    int select(BNode& nd, Rng& rng) const {
+    // at the root (idx 0) only shield-allowed actions are considered
+    int select(BNode& nd, Rng& rng, bool root) const {
+        auto ok = [&](int a) { return !root || !rs_ || rs_->allowed[a]; };
         int unvisited[Model::num_actions], nu = 0;
         for (int a = 0; a < Model::num_actions; ++a)
-            if (nd.act[a].N == 0) unvisited[nu++] = a;
+            if (ok(a) && nd.act[a].N == 0) unvisited[nu++] = a;
         if (nu > 0) return unvisited[rng.below(nu)];
         double lo = std::numeric_limits<double>::infinity(), hi = -lo;
-        for (const auto& an : nd.act) {
-            lo = std::min(lo, an.Q);
-            hi = std::max(hi, an.Q);
+        for (int a = 0; a < Model::num_actions; ++a) {
+            if (!ok(a)) continue;
+            lo = std::min(lo, nd.act[a].Q);
+            hi = std::max(hi, nd.act[a].Q);
         }
         const double scale = c_.ucb_c * std::max(hi - lo, 1e-6);
         const double logN = std::log((double)nd.N);
         double score[Model::num_actions];
         for (int a = 0; a < Model::num_actions; ++a)
-            score[a] = nd.act[a].Q - scale * std::sqrt(logN / nd.act[a].N);
+            score[a] = ok(a) ? nd.act[a].Q - scale * std::sqrt(logN / nd.act[a].N)
+                             : std::numeric_limits<double>::infinity();
         return argmin_ties(score, Model::num_actions, rng);
     }
 
@@ -249,10 +295,10 @@ private:
     double simulate(int idx, int depth, Rng& rng) {
         if (depth == 0) return eval_ ? eval_->value(nodes_[idx].b) : 0.0;
         BNode& nd = nodes_[idx];  // deque: references survive emplace_back
-        const int a = select(nd, rng);
+        const int a = select(nd, rng, idx == 0);
         ANode& an = nd.act[a];
         if (!an.init) {
-            an.csafe = nd.b.safety(a);
+            an.csafe = (idx == 0 && rs_) ? rs_->safe[a] : nd.b.safety(a);
             an.init = true;
         }
         double total;
@@ -281,6 +327,7 @@ private:
     const Model& m_;
     const Config& c_;
     std::shared_ptr<const Evaluator> eval_;
+    const RootSafety* rs_;
     std::deque<BNode> nodes_;
 };
 
@@ -291,6 +338,7 @@ public:
     int act(const Belief& b, Rng& rng) override {
         const Config& c = m_.cfg();
         const FactoredBelief root = to_factored(m_, b);
+        const RootSafety rs = root_safety(m_, b, root);
         const int T = std::max(1, std::min(c.threads, c.mcts_sims));
         std::vector<double> N(T * Model::num_actions), Q(T * Model::num_actions);
         std::vector<uint64_t> seeds(T);
@@ -298,7 +346,7 @@ public:
         auto work = [&](int t) {
             const int sims = c.mcts_sims / T + (t < c.mcts_sims % T ? 1 : 0);
             Rng r(seeds[t]);
-            MctsTree tree(m_, root, eval_);
+            MctsTree tree(m_, root, eval_, &rs);
             tree.run(sims, r);
             tree.root_stats(&N[t * Model::num_actions], &Q[t * Model::num_actions]);
         };
@@ -316,8 +364,13 @@ public:
                 sN[a] += N[t * Model::num_actions + a];
                 sQ[a] += N[t * Model::num_actions + a] * Q[t * Model::num_actions + a];
             }
-        int best = 0;
-        for (int a = 1; a < Model::num_actions; ++a) {
+        int best = -1;
+        for (int a = 0; a < Model::num_actions; ++a) {
+            if (!rs.allowed[a]) continue;
+            if (best < 0) {
+                best = a;
+                continue;
+            }
             if (sN[a] > sN[best] || (sN[a] == sN[best] && sQ[a] / std::max(1.0, sN[a]) < sQ[best] / std::max(1.0, sN[best])))
                 best = a;
         }
@@ -333,6 +386,26 @@ private:
 }  // namespace
 
 // ----------------------------------------------------------------------
+
+RootSafety root_safety(const Model& m, const Belief& b, const FactoredBelief& fb) {
+    const Config& c = m.cfg();
+    const bool joint = c.safety_eval == "exact_root";
+    RootSafety rs;
+    double pmin = std::numeric_limits<double>::infinity();
+    for (int a = 0; a < Model::num_actions; ++a) {
+        rs.safe[a] = joint ? safety_cost_joint(m, b, a) : fb.safety(a);
+        rs.pstrike[a] = strike_prob(m, joint ? b : static_cast<const Belief&>(fb), a);
+        pmin = std::min(pmin, rs.pstrike[a]);
+    }
+    bool any = false;
+    for (int a = 0; a < Model::num_actions; ++a) {
+        rs.allowed[a] = c.shield_delta <= 0 || rs.pstrike[a] <= c.shield_delta;
+        any |= rs.allowed[a];
+    }
+    if (!any)  // nothing meets the bound: allow only the least risky action(s)
+        for (int a = 0; a < Model::num_actions; ++a) rs.allowed[a] = rs.pstrike[a] <= pmin + 1e-12;
+    return rs;
+}
 
 FactoredBelief to_factored(const Model& m, const Belief& b) {
     if (auto f = dynamic_cast<const FactoredBelief*>(&b)) return *f;
@@ -385,7 +458,7 @@ int frontier_action(const FactoredBelief& b, double eps, Rng& rng) {
 std::vector<std::string> policy_kinds() { return {"random", "lawnmower", "greedy", "rh", "mcts"}; }
 
 std::unique_ptr<Policy> make_policy(const std::string& kind, const Model& m) {
-    if (kind == "random") return std::make_unique<RandomPolicy>();
+    if (kind == "random") return std::make_unique<RandomPolicy>(m);
     if (kind == "lawnmower") return std::make_unique<LawnmowerPolicy>(m);
     if (kind == "greedy") return std::make_unique<RecedingHorizonPolicy>(m, 1, "greedy");
     if (kind == "rh") return std::make_unique<RecedingHorizonPolicy>(m, m.cfg().rh_depth, "rh");

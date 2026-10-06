@@ -25,6 +25,6 @@ from ._core import (  # noqa: F401
 
 METRICS = (
     "hamming", "msee_pos", "p_true_pos", "map_accuracy", "H_fact", "H_pos", "rao",
-    "c_safe", "c_exp", "cost", "disc_cost", "mine_exposure", "obj_exposure", "mine_strikes", "obj_strikes",
+    "c_safe", "p_strike", "c_exp", "cost", "disc_cost", "mine_exposure", "obj_exposure", "mine_strikes", "obj_strikes",
     "plan_ms", "filter_ms",
 )

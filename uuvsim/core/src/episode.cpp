@@ -51,7 +51,8 @@ void Episode::step() {
     const int a = policy_->act(*belief_, policy_rng_);
     const double plan_ms = ms_since(t0);
 
-    const double c_safe = safety_cost(model_, belief_->pos_marginal(), belief_->cell_marginals(), a);
+    const double c_safe = safety_cost_joint(model_, *belief_, a);
+    p_strike_ = strike_prob(model_, *belief_, a);
 
     // true system: per-step noise stream depends only on (seed, t)
     Rng env(hash_seed(hash_seed(seed_, kEnv), (uint64_t)t_));
@@ -107,6 +108,7 @@ void Episode::record(int action, double c_safe, double c_exp, double plan_ms, do
     r.rao = rao_cells(cells, m.L);
 
     r.c_safe = c_safe;
+    r.p_strike = action >= 0 ? p_strike_ : 0.0;
     r.c_exp = c_exp;
     r.cost = c_safe + c_exp;
     const StepRecord* prev = log_.empty() ? nullptr : &log_.back();
