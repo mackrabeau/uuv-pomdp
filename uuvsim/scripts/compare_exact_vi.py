@@ -60,7 +60,7 @@ def cpp_config(args):
                         horizon=args.horizon,
                         # the legacy finite model has the paper's eq. 20 only: no strike term,
                         # no initial scan, so planners optimise the same objective as VI
-                        strike_mine=0.0, strike_obj=0.0, initial_scan=False)
+                        strike_mine=0.0, strike_obj=0.0, initial_scan=False, safe_launch=False)
     cfg.info = uuvsim.InfoMeasure.Rao if args.info == "rao" else uuvsim.InfoMeasure.Shannon
     return cfg
 

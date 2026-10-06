@@ -50,6 +50,8 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["obj_exposure"] = col([](const StepRecord& r) { return r.obj_exposure; });
     d["mine_strikes"] = col([](const StepRecord& r) { return r.mine_strikes; });
     d["obj_strikes"] = col([](const StepRecord& r) { return r.obj_strikes; });
+    d["mine_occupancy"] = col([](const StepRecord& r) { return r.mine_occupancy; });
+    d["obj_occupancy"] = col([](const StepRecord& r) { return r.obj_occupancy; });
     d["plan_ms"] = col([](const StepRecord& r) { return r.plan_ms; });
     d["filter_ms"] = col([](const StepRecord& r) { return r.filter_ms; });
     return d;
@@ -148,6 +150,7 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("value_net", &Config::value_net)
         .def_readwrite("boundary", &Config::boundary)
         .def_readwrite("initial_scan", &Config::initial_scan)
+        .def_readwrite("safe_launch", &Config::safe_launch)
         .def("validate", &Config::validate)
         .def("to_dict", [](const Config& c) {
             py::object o = py::cast(c);
@@ -156,7 +159,7 @@ PYBIND11_MODULE(_core, mod) {
                                   "lambda_mine", "lambda_obj", "strike_mine", "strike_obj", "stay_no_slip", "safety_eval", "shield_delta", "beta", "horizon", "particles", "resample_threshold",
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
                                   "pw_k", "pw_alpha", "rollout_eps", "threads", "rh_time_ms", "rh_quiesce",
-                                  "rh_prune", "eval", "value_net", "boundary", "initial_scan"})
+                                  "rh_prune", "eval", "value_net", "boundary", "initial_scan", "safe_launch"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
             return d;

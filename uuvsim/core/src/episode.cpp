@@ -29,6 +29,12 @@ Episode::Episode(const Config& cfg, const std::string& filter, const std::string
     policy_ = make_policy(policy, model_);
     Rng map_rng(hash_seed(seed, kMap));
     map_ = model_.sample_map(map_rng);
+    if (cfg.safe_launch && model_.L > 1 && map_[cfg.p0] == 1) {
+        // redraw only the launch cell, from q restricted to non-mine labels
+        std::vector<double> w = model_.prior();
+        w[1] = 0.0;
+        map_[cfg.p0] = (int8_t)map_rng.categorical(w.data(), model_.L);
+    }
     pos_ = cfg.p0;
     path_.push_back(pos_);
     if (cfg.initial_scan) {
@@ -124,8 +130,13 @@ void Episode::record(int action, double c_safe, double c_exp, double plan_ms, do
     }
     r.mine_exposure = (prev ? prev->mine_exposure : 0) + (mine ? 1 : 0);
     r.obj_exposure = (prev ? prev->obj_exposure : 0) + (obj ? 1 : 0);
-    r.mine_strikes = (prev ? prev->mine_strikes : 0) + (action >= 0 && map_[pos_] == 1 ? 1 : 0);
-    r.obj_strikes = (prev ? prev->obj_strikes : 0) + (action >= 0 && map_[pos_] == 2 ? 1 : 0);
+    // a strike is an ENTRY into a hazard cell (moved this step, incl. by slip);
+    // occupancy counts every step spent on one (parking diagnostic)
+    const bool moved = action >= 0 && path_.size() >= 2 && path_[path_.size() - 2] != pos_;
+    r.mine_strikes = (prev ? prev->mine_strikes : 0) + (moved && map_[pos_] == 1 ? 1 : 0);
+    r.obj_strikes = (prev ? prev->obj_strikes : 0) + (moved && map_[pos_] == 2 ? 1 : 0);
+    r.mine_occupancy = (prev ? prev->mine_occupancy : 0) + (action >= 0 && map_[pos_] == 1 ? 1 : 0);
+    r.obj_occupancy = (prev ? prev->obj_occupancy : 0) + (action >= 0 && map_[pos_] == 2 ? 1 : 0);
     r.plan_ms = plan_ms;
     r.filter_ms = filter_ms;
     log_.push_back(r);

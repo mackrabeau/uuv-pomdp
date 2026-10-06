@@ -492,6 +492,8 @@ int main(int argc, char** argv) {
             row("P(true position)", buf);
             std::snprintf(buf, sizeof buf, "%d / %d", s.rec.mine_strikes, s.rec.obj_strikes);
             row("STRIKES mine / object", buf);
+            std::snprintf(buf, sizeof buf, "%d / %d", s.rec.mine_occupancy, s.rec.obj_occupancy);
+            row("steps on mine / object", buf);
             std::snprintf(buf, sizeof buf, "%d / %d", s.rec.mine_exposure, s.rec.obj_exposure);
             row("near mine / object", buf);
             std::snprintf(buf, sizeof buf, "%.4f", s.rec.p_strike);

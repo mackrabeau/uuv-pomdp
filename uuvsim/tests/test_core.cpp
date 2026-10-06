@@ -234,6 +234,26 @@ static void test_stay_and_shield() {
     }
 }
 
+static void test_launch_and_strike_counting() {
+    std::printf("safe launch + strikes counted as entries\n");
+    Config c;
+    c.n = 6;
+    c.horizon = 40;
+    int mines_at_launch = 0;
+    for (uint64_t s = 0; s < 60; ++s) {
+        Episode ep(c, "factored", "random", s);
+        mines_at_launch += ep.true_map()[c.p0] == 1;
+        ep.run();
+        const auto& L = ep.log().back();
+        CHECK(L.mine_strikes <= L.mine_occupancy && L.obj_strikes <= L.obj_occupancy, "entries <= occupancy");
+    }
+    CHECK(mines_at_launch == 0, "launched on a mine %d times", mines_at_launch);
+    c.safe_launch = false;
+    int unsafe = 0;
+    for (uint64_t s = 0; s < 60; ++s) unsafe += Episode(c, "factored", "random", s).true_map()[c.p0] == 1;
+    CHECK(unsafe > 5, "without safe_launch the launch cell should sometimes be a mine (%d)", unsafe);
+}
+
 static void test_policies_and_episode() {
     std::printf("policies + episode determinism\n");
     Config c;
@@ -339,6 +359,7 @@ int main() {
     test_open_water();
     test_joint_safety();
     test_stay_and_shield();
+    test_launch_and_strike_counting();
     test_policies_and_episode();
     test_lawnmower_coverage();
     test_value_net_file();

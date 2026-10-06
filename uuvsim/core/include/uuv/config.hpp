@@ -29,6 +29,10 @@ struct Config {
     // observe y_0 at the (known) launch cell before the first move (paper:
     // observations arrive for t >= 0). Without it the first move is blind.
     bool initial_scan = true;
+    // the TRUE map never has a mine at the launch cell (its label is redrawn
+    // from q restricted to non-mine labels). The prior/belief stays iid: the
+    // UUV is not told; the initial scan reveals its own cell.
+    bool safe_launch = true;
 
     // ==== stage cost (paper eq. 21) ====
     double d_min = 1.0;

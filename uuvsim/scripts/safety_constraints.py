@@ -75,6 +75,7 @@ def run(args, cfg, seeds):
         "mine_strikes": [l["mine_strikes"][-1] for l in logs],
         "disc_strikes": [disc_strikes(l, cfg.beta) for l in logs],
         "obj_strikes": [l["obj_strikes"][-1] for l in logs],
+        "obj_occupancy": [l["obj_occupancy"][-1] for l in logs],
         "hamming": [l["hamming"][-1] for l in logs],
         "msee_pos": [l["msee_pos"][-1] for l in logs],
         "risk": [float(np.sum(l["p_strike"])) for l in logs],  # expected strikes under the belief
@@ -130,7 +131,7 @@ def main():
         rows.append({"name": name, "family": family, "cfg": cfg_over, **(extra or {}), "raw": r})
         ms, ds, hm = mean_ci(r["mine_strikes"]), mean_ci(r["disc_strikes"]), mean_ci(r["hamming"])
         print(f"{name:<34} strikes {ms[0]:6.2f} ±{ms[1]:<5.2f} disc {ds[0]:6.3f} ±{ds[1]:<5.3f} "
-              f"obj {np.mean(r['obj_strikes']):5.2f}  map err {hm[0]:6.1f} ±{hm[1]:<5.1f} "
+              f"obj {np.mean(r['obj_strikes']):5.2f} (on {np.mean(r['obj_occupancy']):5.1f})  map err {hm[0]:6.1f} ±{hm[1]:<5.1f} "
               f"pos {np.mean(r['msee_pos']):.3f}  still {100 * np.mean(r['still']):3.0f}%")
 
     qs = "uniform" if not parse_q(args.q) else "q=" + ",".join(args.q)
