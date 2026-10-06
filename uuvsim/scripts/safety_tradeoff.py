@@ -98,7 +98,7 @@ def plot(rows, args, path):
     ax.set_xscale("symlog", linthresh=1)
     ax.set_xlabel(f"mine strikes per episode (T={args.horizon})", fontsize=9, color="#52514e")
     ax.set_ylabel(r"final map error $\mathbb{E}[d_H(M,M^*)]$", fontsize=9, color="#52514e")
-    qs = "uniform" if not args.q else "q=(" + ", ".join(f"{v:g}" for v in args.q) + ")"
+    qs = "uniform" if not getattr(args, "q", None) else "q=(" + ", ".join(f"{v:g}" for v in args.q) + ")"
     ax.set_title(f"safety vs mapping, n={args.n}, {qs} (labels: strike cost)", fontsize=10)
     ax.legend(frameon=False, fontsize=9)
     fig.tight_layout()
