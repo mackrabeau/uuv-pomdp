@@ -62,7 +62,9 @@ void Episode::step() {
 
     // true system: per-step noise stream depends only on (seed, t)
     Rng env(hash_seed(hash_seed(seed_, kEnv), (uint64_t)t_));
-    pos_ = model_.sample_next(pos_, a, env);
+    const int attempt = model_.sample_next(pos_, a, env);
+    collided_ = model_.blocks() && attempt != pos_ && map_[attempt] == Model::kObject;
+    if (!collided_) pos_ = attempt;
     last_obs_ = model_.sample_observation(map_, pos_, env);
 
     t0 = std::chrono::steady_clock::now();
@@ -134,7 +136,9 @@ void Episode::record(int action, double c_safe, double c_exp, double plan_ms, do
     // occupancy counts every step spent on one (parking diagnostic)
     const bool moved = action >= 0 && path_.size() >= 2 && path_[path_.size() - 2] != pos_;
     r.mine_strikes = (prev ? prev->mine_strikes : 0) + (moved && map_[pos_] == 1 ? 1 : 0);
-    r.obj_strikes = (prev ? prev->obj_strikes : 0) + (moved && map_[pos_] == 2 ? 1 : 0);
+    // with obstacles an object "strike" is a collision (blocked attempt)
+    const bool obj_hit = model_.blocks() ? (action >= 0 && collided_) : (moved && map_[pos_] == 2);
+    r.obj_strikes = (prev ? prev->obj_strikes : 0) + (obj_hit ? 1 : 0);
     r.mine_occupancy = (prev ? prev->mine_occupancy : 0) + (action >= 0 && map_[pos_] == 1 ? 1 : 0);
     r.obj_occupancy = (prev ? prev->obj_occupancy : 0) + (action >= 0 && map_[pos_] == 2 ? 1 : 0);
     r.plan_ms = plan_ms;

@@ -32,6 +32,7 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "beta") return D(c.beta);
     if (key == "strike_mine") return D(c.strike_mine);
     if (key == "strike_obj") return D(c.strike_obj);
+    if (key == "objects_block") { c.objects_block = (val == "1" || val == "true"); return true; }
     if (key == "stay_no_slip") { c.stay_no_slip = (val == "1" || val == "true"); return true; }
     if (key == "safety_eval") { c.safety_eval = val; return true; }
     if (key == "shield_delta") return D(c.shield_delta);

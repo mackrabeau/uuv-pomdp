@@ -49,7 +49,13 @@ public:
     // tau(p, u): intended cell after boundary clipping
     int tau(int pos, int a) const;
 
-    // P(p' | p, u), sparse (center + in-bounds neighbours, zero entries dropped)
+    // objects are obstacles (cfg.objects_block, needs the object label L > 2)
+    bool blocks() const { return cfg_.objects_block && L > 2; }
+    static constexpr int kObject = 2;
+
+    // P(c | p, u): distribution of the ATTEMPTED cell c (center + in-bounds
+    // neighbours, zero entries dropped). Without blocking c is the next cell;
+    // with blocking the UUV stays at p when c != p holds an object.
     const std::vector<Trans>& trans(int pos, int a) const { return trans_[pos * num_actions + a]; }
 
     // in-bounds sensor offsets for a position, and the bitmask of offsets

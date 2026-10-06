@@ -254,6 +254,62 @@ static void test_launch_and_strike_counting() {
     CHECK(unsafe > 5, "without safe_launch the launch cell should sometimes be a mine (%d)", unsafe);
 }
 
+// Objects as obstacles: the UUV never moves into an object cell, collisions
+// are counted, and the RBPF (which samples the attempted cell) tracks the
+// exact filter whose transition kernel now depends on the map.
+static void test_objects_block() {
+    std::printf("objects block motion: dynamics + rbpf ~ exact\n");
+    Config c;
+    c.n = 8;
+    c.horizon = 80;
+    c.objects_block = true;
+    c.q = {0.6, 0.1, 0.3};
+    int collisions = 0;
+    for (uint64_t sd = 0; sd < 10; ++sd) {
+        Episode ep(c, "rbpf", "random", sd);
+        ep.run();
+        const bool launch_obj = ep.true_map()[c.p0] == 2;
+        for (size_t t = 1; t < ep.path().size(); ++t) {
+            const int q = ep.path()[t];
+            CHECK(ep.true_map()[q] != 2 || (launch_obj && q == c.p0), "moved into an object cell");
+        }
+        collisions += ep.log().back().obj_strikes;
+    }
+    CHECK(collisions > 0, "random walk among 30%% objects should collide");
+
+    Config e;
+    e.n = 3;
+    e.r = 1;
+    e.L = 3;
+    e.slip = 0.2;
+    e.eps = 0.1;
+    e.p0 = 4;
+    e.boundary = "water";
+    e.objects_block = true;
+    e.particles = 4000;
+    Model m(e);
+    double worst = 0;
+    for (int ep = 0; ep < 3; ++ep) {
+        auto ex = make_belief("exact", m, e.p0);
+        auto pf = make_belief("rbpf", m, e.p0);
+        Rng rng(700 + ep), frng(800 + ep);
+        auto map = m.sample_map(rng);
+        int pos = e.p0;
+        for (int t = 0; t < 12; ++t) {
+            const int a = rng.below(Model::num_actions);
+            const int att = m.sample_next(pos, a, rng);
+            if (!(att != pos && map[att] == 2)) pos = att;
+            Obs y = m.sample_observation(map, pos, rng);
+            ex->update(a, y, frng);
+            pf->update(a, y, frng);
+            worst = std::max(worst, tv(ex->pos_marginal(), pf->pos_marginal()));
+            worst = std::max(worst, max_abs_diff(ex->cell_marginals(), pf->cell_marginals()));
+        }
+    }
+    std::printf("    worst rbpf error vs exact under blocking: %.4f\n", worst);
+    CHECK(worst < 0.08, "rbpf too far from exact under blocking (%g)", worst);
+}
+
 static void test_policies_and_episode() {
     std::printf("policies + episode determinism\n");
     Config c;
@@ -360,6 +416,7 @@ int main() {
     test_joint_safety();
     test_stay_and_shield();
     test_launch_and_strike_counting();
+    test_objects_block();
     test_policies_and_episode();
     test_lawnmower_coverage();
     test_value_net_file();

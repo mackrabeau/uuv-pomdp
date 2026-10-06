@@ -224,13 +224,25 @@ void FactoredBelief::update(int a, const Obs& y, Rng&) {
     const int L = m.L;
     Scratch& S = scratch(m.num_cells, L);
 
-    // predict: P(p') = sum_p T(p'|p,a) pi(p)
+    // predict: P(p') = sum_p T(p'|p,a) pi(p); with blocking an attempt into
+    // c moves there w.p. 1 - b_c(obj), else stays at p (assumed-density:
+    // the transition's evidence about cell c is not used to update b_c)
     S.supp.clear();
+    auto add = [&](int q, double v) {
+        if (v <= 0) return;
+        if (S.pred[q] == 0.0) S.supp.push_back(q);
+        S.pred[q] += v;
+    };
     for (int p : support_) {
         const double pp = pos_[p];
         for (const auto& t : m.trans(p, a)) {
-            if (S.pred[t.pos] == 0.0) S.supp.push_back(t.pos);
-            S.pred[t.pos] += pp * t.prob;
+            if (m.blocks() && t.pos != p) {
+                const double po = cells_[t.pos * L + Model::kObject];
+                add(t.pos, pp * t.prob * (1.0 - po));
+                add(p, pp * t.prob * po);
+            } else {
+                add(t.pos, pp * t.prob);
+            }
         }
     }
 
@@ -328,7 +340,8 @@ Obs FactoredBelief::sample_observation(int a, Rng& rng) const {
             break;
         }
     }
-    const int p2 = m.sample_next(p, a, rng);
+    int p2 = m.sample_next(p, a, rng);
+    if (m.blocks() && p2 != p && rng.uniform() < cells_[p2 * m.L + Model::kObject]) p2 = p;  // blocked
     Obs o;
     o.y.assign(m.obs_len, -1);
     o.mask = m.mask(p2);
@@ -384,9 +397,13 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
     for (int id = 0; id < num_maps_; ++id) {
         const double* b = &B_[(size_t)id * nc];
         double* pr = &P[(size_t)id * nc];
+        const int8_t* M = &maps_[(size_t)id * nc];
         for (int p = 0; p < nc; ++p) {
             if (b[p] == 0.0) continue;
-            for (const auto& t : m.trans(p, a)) pr[t.pos] += b[p] * t.prob;
+            for (const auto& t : m.trans(p, a)) {
+                const bool blocked = m.blocks() && t.pos != p && M[t.pos] == Model::kObject;
+                pr[blocked ? p : t.pos] += b[p] * t.prob;
+            }
         }
     }
     auto weigh = [&](bool ignore, std::vector<double>& out) {
@@ -483,7 +500,7 @@ RBPFBelief::RBPFBelief(const Model& m, int p0, int K) : m_(&m), K_(K) {
             for (int l = 0; l < m.L; ++l) maps_[(size_t)i * stride + k * m.L + l] = m.prior()[l];
 }
 
-double RBPFBelief::likelihood(int i, int q, const Obs& y, bool ignore_mask) const {
+double RBPFBelief::likelihood(int i, int q, const Obs& y, bool ignore_mask, int ocell, const double* ob) const {
     const Model& m = *m_;
     if (y.pos_hint >= 0 && q != y.pos_hint) return 0.0;
     if (!ignore_mask && m.mask(q) != y.mask) return 0.0;
@@ -492,7 +509,7 @@ double RBPFBelief::likelihood(int i, int q, const Obs& y, bool ignore_mask) cons
     for (const auto& fe : m.footprint(q)) {
         const int rv = y.y[fe.off];
         if (rv < 0) continue;
-        const double* b = &map[fe.cell * m.L];
+        const double* b = (fe.cell == ocell) ? ob : &map[fe.cell * m.L];
         double s = 0;
         for (int l = 0; l < m.L; ++l) s += m.rho(fe.off, l, rv) * b[l];
         lik *= s;
@@ -504,24 +521,64 @@ void RBPFBelief::update(int a, const Obs& y, Rng& rng) {
     const Model& m = *m_;
     const int L = m.L;
     const int stride = m.num_cells * L;
-    constexpr int C = Model::num_actions;  // max successors per particle
+    // up to 9 attempted cells, each split into "moved" / "blocked by object"
+    constexpr int C = 2 * Model::num_actions;
 
-    // phase 1: optimal proposal q(p'|p_i, y) ∝ T(p'|p_i,a) P(y|p', map_i)
-    std::vector<int> cpos((size_t)K_ * C);
+    // Candidate outcomes per particle: (next position, attempted cell c,
+    // blocked?). Sampling the attempted cell keeps the map Rao-Blackwellized:
+    // given the path AND the attempts, cells are independent; a blocked or
+    // free move is evidence about the single cell c.
+    std::vector<int> cpos((size_t)K_ * C), ccell((size_t)K_ * C);
+    std::vector<char> cblk((size_t)K_ * C);
     std::vector<double> cq((size_t)K_ * C, 0.0), s(K_);
     std::vector<int> cn(K_);
+    auto build = [&](int i, bool use_lik, bool ignore) {
+        const int p = pos_[i];
+        const double* map = &maps_[(size_t)i * stride];
+        int n = 0;
+        s[i] = 0;
+        double cond[8];
+        auto push = [&](int q, int cell, bool blk, double prior) {
+            if (prior <= 0) return;
+            const size_t j = (size_t)i * C + n++;
+            cpos[j] = q;
+            ccell[j] = cell;
+            cblk[j] = blk;
+            double lik;
+            if (!use_lik) {
+                lik = (y.pos_hint < 0 || q == y.pos_hint) ? 1.0 : 0.0;
+            } else if (cell >= 0) {
+                // y is scored on the map CONDITIONED on this outcome:
+                // blocked => cell is an object, moved => cell is not one
+                const double* b = &map[cell * L];
+                double z = 0;
+                for (int l = 0; l < L; ++l) {
+                    cond[l] = blk ? (l == Model::kObject ? 1.0 : 0.0) : (l == Model::kObject ? 0.0 : b[l]);
+                    z += cond[l];
+                }
+                for (int l = 0; l < L; ++l) cond[l] /= z;
+                lik = likelihood(i, q, y, ignore, cell, cond);
+            } else {
+                lik = likelihood(i, q, y, ignore);
+            }
+            cq[j] = prior * lik;
+            s[i] += cq[j];
+        };
+        for (const auto& t : m.trans(p, a)) {
+            if (m.blocks() && t.pos != p) {
+                const double po = map[t.pos * L + Model::kObject];
+                push(t.pos, t.pos, false, t.prob * (1.0 - po));
+                push(p, t.pos, true, t.prob * po);
+            } else {
+                push(t.pos, -1, false, t.prob);
+            }
+        }
+        cn[i] = n;
+    };
     auto propose = [&](bool ignore) {
         double tot = 0;
         for (int i = 0; i < K_; ++i) {
-            const auto& tr = m.trans(pos_[i], a);
-            cn[i] = (int)tr.size();
-            s[i] = 0;
-            for (int c = 0; c < cn[i]; ++c) {
-                cpos[(size_t)i * C + c] = tr[c].pos;
-                const double v = tr[c].prob * likelihood(i, tr[c].pos, y, ignore);
-                cq[(size_t)i * C + c] = v;
-                s[i] += v;
-            }
+            build(i, true, ignore);
             tot += w_[i] * s[i];
         }
         return tot;
@@ -532,31 +589,41 @@ void RBPFBelief::update(int a, const Obs& y, Rng& rng) {
         if (propose(true) <= 0) {
             use_obs = false;
             for (int i = 0; i < K_; ++i) {
-                const auto& tr = m.trans(pos_[i], a);
-                s[i] = 1.0;
-                for (int c = 0; c < cn[i]; ++c) {
-                    const bool ok = y.pos_hint < 0 || tr[c].pos == y.pos_hint;
-                    cq[(size_t)i * C + c] = ok ? tr[c].prob : 0.0;
-                }
-                if (y.pos_hint >= 0) {  // hint unreachable: snap to it
+                build(i, false, false);
+                if (s[i] <= 0 && y.pos_hint >= 0) {  // hint unreachable: snap to it
                     cpos[(size_t)i * C] = y.pos_hint;
+                    ccell[(size_t)i * C] = -1;
                     cq[(size_t)i * C] = 1.0;
+                    cn[i] = std::max(cn[i], 1);
                 }
+                s[i] = 1.0;
             }
         }
     }
 
-    // phase 2: sample successor, reweight by P(y | path, maps), update maps
+    // phase 2: sample an outcome, reweight by P(y | path, maps), update maps
     double W = 0;
     double post[8];
     for (int i = 0; i < K_; ++i) {
-        const int c = rng.categorical(&cq[(size_t)i * C], cn[i]);
-        const int q = cpos[(size_t)i * C + c];
+        const size_t j = (size_t)i * C + rng.categorical(&cq[(size_t)i * C], cn[i]);
+        const int q = cpos[j];
         pos_[i] = q;
         w_[i] *= s[i];
         W += w_[i];
-        if (!use_obs) continue;
         double* map = &maps_[(size_t)i * stride];
+        if (ccell[j] >= 0) {  // transition evidence about the attempted cell
+            double* b = &map[ccell[j] * L];
+            if (cblk[j]) {
+                for (int l = 0; l < L; ++l) b[l] = (l == Model::kObject) ? 1.0 : 0.0;
+            } else {
+                b[Model::kObject] = 0.0;
+                double z = 0;
+                for (int l = 0; l < L; ++l) z += b[l];
+                if (z > 0)
+                    for (int l = 0; l < L; ++l) b[l] /= z;
+            }
+        }
+        if (!use_obs) continue;
         for (const auto& fe : m.footprint(q)) {
             const int rv = y.y[fe.off];
             if (rv < 0) continue;

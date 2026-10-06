@@ -26,7 +26,13 @@ class NonlinearFilter:
         ss = self.ss
         B = pi.reshape(ss.num_maps, ss.num_positions)
         mat = ss.P_pos[tuple(u)]          # mat[next, current]
-        return B @ mat.T                  # predicted[M, next]
+        if not getattr(ss, "objects_block", False):
+            return B @ mat.T              # predicted[M, next]
+        # objects block motion: an attempt into an object cell leaves the
+        # agent where it was. mat[c, p] is the attempt distribution;
+        # predicted = (B mat^T) * (1 - obj) + B * (obj mat)
+        obj = (ss.maps.reshape(ss.num_maps, -1) == 2).astype(float)
+        return (B @ mat.T) * (1.0 - obj) + B * (obj @ mat)
 
     def _obs_matrix(self, y):
         """O(y|x) laid out as (num_maps, num_positions)."""

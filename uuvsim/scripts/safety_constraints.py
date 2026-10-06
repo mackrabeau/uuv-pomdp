@@ -57,7 +57,8 @@ def parse_q(vals):
 
 def base_config(args, **over):
     cfg = uuvsim.Config(n=args.n, slip=args.slip, horizon=args.horizon, q=parse_q(args.q),
-                        stay_no_slip=args.stay_no_slip, lambda_obj=1.0, strike_obj=30.0)
+                        stay_no_slip=args.stay_no_slip, objects_block=args.objects_block,
+                        lambda_obj=1.0, strike_obj=30.0)
     for k, v in over.items():
         setattr(cfg, k, v)
     cfg.validate()
@@ -105,6 +106,7 @@ def main():
     ap.add_argument("--q", nargs="+", default=["0.9", "0.05", "0.05"],
                     help="iid map prior; a single value (e.g. 1/3) means uniform")
     ap.add_argument("--stay-no-slip", action="store_true")
+    ap.add_argument("--objects-block", action="store_true", help="objects are obstacles (collisions)")
     ap.add_argument("--policy", default="rh")
     ap.add_argument("--deltas", type=float, nargs="+", default=[0.1, 0.01, 0.001])
     ap.add_argument("--variants", nargs="+", default=["full", "prox", "none"], choices=list(COST_VARIANTS))
@@ -165,7 +167,7 @@ def main():
         print(f"  {r['name']:<34} {a['diff']:+7.2f} ±{a['ci']:<5.2f}{'*' if a['significant'] else ' '}"
               f" {b['diff']:+8.1f} ±{b['ci']:<5.1f}{'*' if b['significant'] else ' '}")
 
-    tag = ("_uniform" if not parse_q(args.q) else "_q" + "-".join(args.q)) + ("_hold" if args.stay_no_slip else "")
+    tag = ("_uniform" if not parse_q(args.q) else "_q" + "-".join(args.q)) + ("_hold" if args.stay_no_slip else "") + ("_block" if args.objects_block else "")
     out = os.path.join(args.out, f"constraints_n{args.n}{tag}.json")
     with open(out, "w") as fh:
         json.dump({"args": vars(args), "rows": rows}, fh, indent=1)

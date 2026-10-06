@@ -60,6 +60,9 @@ def main():
     ap.add_argument("--budget", type=float, required=True, help="D: max E[sum_t beta^t mine strikes]")
     ap.add_argument("--conservative", action="store_true", help="require the upper 95%% CI <= D, not the mean")
     ap.add_argument("--ms-budget", type=float, default=None, help="max planning ms per step (compute budget)")
+    ap.add_argument("--ms-cap", type=float, default=300.0,
+                    help="skip settings whose 20-step probe exceeds this ms/step (practical cap so one "
+                         "setting cannot take hours; 0 = no cap). Skipped settings are reported.")
     ap.add_argument("--trials", type=int, default=0, help="random search over the space (0 = full grid)")
     ap.add_argument("--particles", type=int, nargs="+", default=[200])
     ap.add_argument("--n", type=int, default=20)
@@ -94,6 +97,19 @@ def main():
         for k, v in setting.items():
             setattr(cfg, k, v)
         cfg.validate()
+        if args.ms_cap > 0:
+            probe = uuvsim.Config(**{**{k: getattr(cfg, k) for k in ("n", "q", "particles")}, "horizon": 20})
+            for k, v in setting.items():
+                setattr(probe, k, v)
+            for kv in args.set:
+                k, v = kv.split("=", 1)
+                setattr(probe, k, parse_value(v))
+            pl = uuvsim.run_batch(probe, "rbpf", args.policy, [seeds[0]], threads=1)[0]
+            probe_ms = float(pl["plan_ms"][1:].mean())
+            if probe_ms > args.ms_cap:
+                rows.append({"setting": setting, "skipped": True, "probe_ms": probe_ms, "feasible": False})
+                print(f"  SKIP {setting}  probe {probe_ms:.0f} ms/step > cap {args.ms_cap:.0f}")
+                continue
         logs = uuvsim.run_batch(cfg, "rbpf", args.policy, seeds, threads=args.threads)
         ds = mean_ci([disc_strikes(l, cfg.beta) for l in logs])
         hm = mean_ci([l["hamming"][-1] for l in logs])
@@ -108,7 +124,7 @@ def main():
         print(f"  {'OK ' if feasible else '-- '}{setting}  disc strikes {ds[0]:.3f}±{ds[1]:.3f}  "
               f"map err {hm[0]:.1f}±{hm[1]:.1f}  J {J[0]:.1f}  {ms:.1f} ms")
 
-    feas = sorted([r for r in rows if r["feasible"]], key=lambda r: (r["hamming"][0], r["J"][0]))
+    feas = sorted([r for r in rows if r["feasible"] and not r.get("skipped")], key=lambda r: (r["hamming"][0], r["J"][0]))
     print("\nranking (feasible only): map error, then J as a secondary column")
     print(f"{'#':>3}  {'map err':>12}  {'J':>9}  {'disc strikes':>13}  {'ms':>6}  setting")
     for i, r in enumerate(feas[:10]):

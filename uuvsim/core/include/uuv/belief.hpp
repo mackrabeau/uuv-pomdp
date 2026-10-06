@@ -148,7 +148,10 @@ public:
     int resamples() const { return resamples_; }
 
 private:
-    double likelihood(int i, int q, const Obs& y, bool ignore_mask) const;
+    // optional override: cell `ocell` uses distribution `ob` instead of the
+    // particle's map (transition evidence about the attempted cell)
+    double likelihood(int i, int q, const Obs& y, bool ignore_mask, int ocell = -1,
+                      const double* ob = nullptr) const;
     void compute_marginals() const;
 
     const Model* m_;

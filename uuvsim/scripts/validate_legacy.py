@@ -32,9 +32,9 @@ def legacy_marginals(ss, belief):
     return pos, cells.reshape(ss.n, ss.n, ss.num_objects)
 
 
-def run_case(n, L, r, slip, eps, steps=20, seed=0, water=False):
+def run_case(n, L, r, slip, eps, steps=20, seed=0, water=False, block=False):
     lc = POMDPConfig(n=n, num_objects=L, detection_radius=r, slip_prob=slip, epsilon=eps,
-                     q_mine=1 / L, q_obj=1 / L, open_water=water)
+                     q_mine=1 / L, q_obj=1 / L, open_water=water, objects_block=block)
     ss = StateSpace(lc)
     filt = NonlinearFilter(ss)
     q = make_prior(lc)
@@ -42,7 +42,7 @@ def run_case(n, L, r, slip, eps, steps=20, seed=0, water=False):
     b_py = filt.initial_belief(p0, q)
 
     cfg = uuvsim.Config(n=n, L=L, r=r, slip=slip, eps=eps, p0=0, q=list(q),
-                        boundary="water" if water else "clip")
+                        boundary="water" if water else "clip", objects_block=block)
     model = uuvsim.Model(cfg)
     assert model.offsets == [tuple(o) for o in ss.all_offsets], "offset order differs"
     assert model.actions == [tuple(int(v) for v in a) for a in ss.actions], "action order differs"
@@ -57,7 +57,9 @@ def run_case(n, L, r, slip, eps, steps=20, seed=0, water=False):
         u = ss.actions[a]
         trans = ss.state_transition_kernel(pos, u)
         cells_ = list(trans.keys())
-        pos = np.array(cells_[rng.choice(len(cells_), p=list(trans.values()))])
+        att = np.array(cells_[rng.choice(len(cells_), p=list(trans.values()))])
+        if not (block and L > 2 and not np.array_equal(att, pos) and true_map[att[0], att[1]] == 2):
+            pos = att
         y = ss.sample_observation(true_map, pos, rng)
         b_py = filt.F(b_py, y, u)
         b_cpp.update(a, y)
@@ -69,14 +71,16 @@ def run_case(n, L, r, slip, eps, steps=20, seed=0, water=False):
 def main():
     cases = [(2, 3, 1, 0.1, 0.1), (3, 2, 1, 0.2, 0.05), (3, 3, 1, 0.1, 0.01), (3, 2, 2, 0.3, 0.1)]
     ok = True
-    for water in (False, True):
+    for water, block in ((False, False), (True, False), (True, True), (False, True)):
         for n, L, r, slip, eps in cases:
+            if block and L < 3:
+                continue
             for seed in range(3):
-                err = run_case(n, L, r, slip, eps, seed=seed, water=water)
+                err = run_case(n, L, r, slip, eps, seed=seed, water=water, block=block)
                 status = "ok" if err < 1e-9 else "MISMATCH"
                 ok &= err < 1e-9
-                print(f"{'water' if water else 'clip '} n={n} L={L} r={r} slip={slip} eps={eps} seed={seed}: "
-                      f"max |diff| = {err:.2e}  {status}")
+                print(f"{'water' if water else 'clip '}{' block' if block else '      '} n={n} L={L} r={r} "
+                      f"slip={slip} eps={eps} seed={seed}: max |diff| = {err:.2e}  {status}")
     print("legacy agreement:", "PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
 

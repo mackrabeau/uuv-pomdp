@@ -18,6 +18,11 @@ struct Config {
     std::vector<double> q;       // map prior q(l); empty -> uniform 1/L
     double slip = 0.1;           // zeta: transition slip probability
     bool stay_no_slip = false;   // "stay" holds position exactly (station keeping)
+    // objects are obstacles: a move whose (intended or slipped) target cell
+    // holds an object is blocked, the UUV stays put and a collision is
+    // counted/costed (strike_obj). Collisions are not sensed directly.
+    // Default false: objects are passable with a cost (paper eq. 3).
+    bool objects_block = false;
     double eps = 0.01;           // confusion-matrix noise
     int p0 = 0;                  // start cell index i*n + j (known exactly)
     bool known_position = false; // benchmark switch: true position revealed

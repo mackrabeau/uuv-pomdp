@@ -33,7 +33,7 @@ struct StepRecord {
     int mine_exposure = 0;    // cumulative steps within d_min of a mine
     int obj_exposure = 0;     // cumulative steps within d_min of an object
     int mine_strikes = 0;     // cumulative ENTRIES into a mine cell
-    int obj_strikes = 0;      // cumulative entries into an object cell
+    int obj_strikes = 0;      // cumulative entries into an object cell (collisions if objects_block)
     int mine_occupancy = 0;   // cumulative steps spent on a mine cell
     int obj_occupancy = 0;    // cumulative steps spent on an object cell (parking)
     double plan_ms = 0, filter_ms = 0;
@@ -74,6 +74,7 @@ private:
     double disc_ = 1.0;
     double I_ = 0;
     double p_strike_ = 0;
+    bool collided_ = false;
     std::vector<int> path_;
     std::vector<StepRecord> log_;
     Obs last_obs_;

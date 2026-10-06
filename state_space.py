@@ -16,6 +16,7 @@ class StateSpace:
         self.epsilon = config.epsilon
         self.actions = config.actions
         self.open_water = getattr(config, "open_water", False)
+        self.objects_block = getattr(config, "objects_block", False) and self.num_objects > 2
 
         # enumerate the state space X = M x G
         self.maps = self.enumerate_maps()
