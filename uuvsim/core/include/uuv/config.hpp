@@ -25,12 +25,24 @@ struct Config {
     //   "water" open water: offsets outside the grid read label 0 through rho,
     //           so the edge no longer reveals where the UUV is
     std::string boundary = "clip";
+    // observe y_0 at the (known) launch cell before the first move (paper:
+    // observations arrive for t >= 0). Without it the first move is blind.
+    bool initial_scan = true;
 
     // ==== stage cost (paper eq. 21) ====
     double d_min = 1.0;
     double lambda_exp = 5.0;
     double lambda_mine = 3.0;
     double lambda_obj = 1.0;
+    // strike cost: the UUV's own cell holds a mine / object (on top of the
+    // proximity cost above). Paper eq. 20 generalised to a distance-dependent
+    // weight: w_l(0) = lambda_l + strike_l, w_l(d) = lambda_l for 0 < d <= d_min
+    // Defaults from scripts/safety_tradeoff.py: 300 drives strikes to ~0.25
+    // per 200-step episode under a sparse prior while still mapping; under
+    // the uniform prior no value gets strikes near 0 (slip into the 1/3-mine
+    // neighbourhood), see paper.md.
+    double strike_mine = 300.0;
+    double strike_obj = 30.0;
     double beta = 0.98;
     InfoMeasure info = InfoMeasure::Shannon;  // H_fact or Rao
 

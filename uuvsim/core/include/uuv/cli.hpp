@@ -22,12 +22,15 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "eps") return D(c.eps);
     if (key == "p0") return I(c.p0);
     if (key == "known_position") { c.known_position = (val == "1" || val == "true"); return true; }
+    if (key == "initial_scan") { c.initial_scan = (val == "1" || val == "true"); return true; }
     if (key == "boundary") { c.boundary = val; return true; }
     if (key == "d_min") return D(c.d_min);
     if (key == "lambda_exp") return D(c.lambda_exp);
     if (key == "lambda_mine") return D(c.lambda_mine);
     if (key == "lambda_obj") return D(c.lambda_obj);
     if (key == "beta") return D(c.beta);
+    if (key == "strike_mine") return D(c.strike_mine);
+    if (key == "strike_obj") return D(c.strike_obj);
     if (key == "info") {
         if (val == "shannon") c.info = InfoMeasure::Shannon;
         else if (val == "rao") c.info = InfoMeasure::Rao;

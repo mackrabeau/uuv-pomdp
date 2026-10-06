@@ -57,7 +57,10 @@ def cpp_config(args):
     cfg = uuvsim.Config(n=args.n, r=args.r, L=args.L, q=list(legacy.make_prior(lc)), slip=args.slip, eps=args.eps,
                         d_min=args.d_min, lambda_exp=args.lambda_exp, lambda_mine=args.lambda_mine,
                         lambda_obj=args.lambda_obj, beta=args.beta, p0=args.p0, boundary=args.boundary,
-                        horizon=args.horizon)
+                        horizon=args.horizon,
+                        # the legacy finite model has the paper's eq. 20 only: no strike term,
+                        # no initial scan, so planners optimise the same objective as VI
+                        strike_mine=0.0, strike_obj=0.0, initial_scan=False)
     cfg.info = uuvsim.InfoMeasure.Rao if args.info == "rao" else uuvsim.InfoMeasure.Shannon
     return cfg
 

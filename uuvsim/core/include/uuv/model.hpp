@@ -69,6 +69,17 @@ public:
     // cells k with ||p' - k|| <= d_min (safety cost geometry)
     const std::vector<int>& prox(int pos) const { return prox_[pos]; }
     double lambda(int l) const { return lambda_[l]; }
+    double strike(int l) const { return strike_[l]; }
+
+    // expected hazard of being at cell p (proximity + strike), given
+    // per-cell label marginals `cells` (n^2 x L)
+    double hazard(int p, const double* cells) const {
+        double h = 0;
+        for (int k : prox_[p])
+            for (int l = 1; l < L; ++l) h += lambda_[l] * cells[k * L + l];
+        for (int l = 1; l < L; ++l) h += strike_[l] * cells[p * L + l];
+        return h;
+    }
 
     // sampling the true system
     std::vector<int8_t> sample_map(Rng& rng) const;
@@ -89,7 +100,7 @@ private:
     std::vector<uint64_t> mask_;
     std::vector<std::vector<int>> outside_;
     std::vector<std::vector<int>> prox_;
-    std::vector<double> lambda_;
+    std::vector<double> lambda_, strike_;
 };
 
 }  // namespace uuv

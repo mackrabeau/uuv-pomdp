@@ -31,6 +31,8 @@ struct StepRecord {
     double disc_cost = 0;     // cumulative sum beta^s cost_s
     int mine_exposure = 0;    // cumulative steps within d_min of a mine
     int obj_exposure = 0;     // cumulative steps within d_min of an object
+    int mine_strikes = 0;     // cumulative steps ON a mine cell
+    int obj_strikes = 0;      // cumulative steps ON an object cell
     double plan_ms = 0, filter_ms = 0;
 };
 

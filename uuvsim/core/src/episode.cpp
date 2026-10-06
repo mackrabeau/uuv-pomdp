@@ -16,7 +16,7 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-enum Stream : uint64_t { kMap = 1, kEnv = 2, kFilter = 3, kPolicy = 4 };
+enum Stream : uint64_t { kMap = 1, kEnv = 2, kFilter = 3, kPolicy = 4, kInitScan = 5 };
 
 }  // namespace
 
@@ -31,6 +31,14 @@ Episode::Episode(const Config& cfg, const std::string& filter, const std::string
     map_ = model_.sample_map(map_rng);
     pos_ = cfg.p0;
     path_.push_back(pos_);
+    if (cfg.initial_scan) {
+        // observe at the known launch cell: a "stay" update with the position
+        // pinned to p0 is exactly the observation-only update F(pi_0, y_0)
+        Rng env(hash_seed(seed_, kInitScan));
+        last_obs_ = model_.sample_observation(map_, pos_, env);
+        last_obs_.pos_hint = pos_;
+        belief_->update(model_.action_index(0, 0), last_obs_, filter_rng_);
+    }
     I_ = info_measure(belief_->pos_marginal(), belief_->cell_marginals(), model_.L, cfg.info);
     record(-1, 0, 0, 0, 0);
 }
@@ -114,6 +122,8 @@ void Episode::record(int action, double c_safe, double c_exp, double plan_ms, do
     }
     r.mine_exposure = (prev ? prev->mine_exposure : 0) + (mine ? 1 : 0);
     r.obj_exposure = (prev ? prev->obj_exposure : 0) + (obj ? 1 : 0);
+    r.mine_strikes = (prev ? prev->mine_strikes : 0) + (action >= 0 && map_[pos_] == 1 ? 1 : 0);
+    r.obj_strikes = (prev ? prev->obj_strikes : 0) + (action >= 0 && map_[pos_] == 2 ? 1 : 0);
     r.plan_ms = plan_ms;
     r.filter_ms = filter_ms;
     log_.push_back(r);

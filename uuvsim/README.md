@@ -83,6 +83,7 @@ python uuvsim/scripts/policy_comparison.py --info both --wandb
 python uuvsim/scripts/compare_filters.py                # approximation error vs exact
 python uuvsim/scripts/validate_legacy.py                # C++ exact == legacy Python filter (clip + water)
 python uuvsim/scripts/compare_exact_vi.py               # planners vs quantized exact VI (Thm 2.3), toy grid
+python uuvsim/scripts/safety_tradeoff.py --q 0.9 0.05 0.05   # strike cost vs strikes vs mapping
 pip install torch                                       # for the learned evaluator
 python uuvsim/scripts/train_value.py --wandb            # writes models/value_best.bin
 python uuvsim/scripts/policy_comparison.py --policies rh --set eval=net value_net=models/value_best.bin rh_depth=1
@@ -123,6 +124,16 @@ uuv_viz [--policy mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
 Any `Config` field can be passed as `--field value`, for example `--info rao`
 or `--known_position 1`.
 
+## Safety
+
+Besides the paper's proximity cost (λ within d_min), a **strike cost**
+(`strike_mine`=300, `strike_obj`=30) charges occupying a hazard cell. The
+episode starts with an **initial scan** at the launch cell (`initial_scan`),
+so the first move is not blind. Strikes (on the cell) and exposure (within
+d_min) are reported separately. See paper.md §2d / §5c for the trade-off:
+under the uniform prior no policy is safe, because slip alone lands the UUV
+on mines.
+
 ## Boundary model
 
 `boundary="clip"` (default) is the paper's Δ(p): offsets beyond the grid
@@ -159,6 +170,6 @@ bit-identical across MSVC, clang and gcc.
 
 ## Snapshots
 
-Viewer (MCTS, n=20, t=60) | policy comparison (16 seeds) | filter error vs exact (n=4)
+Viewer (MCTS, n=20, t=60) | policy comparison (16 seeds; before the strike cost, rerun) | filter error vs exact (n=4)
 ---|---|---
 ![](docs/viewer.png) | ![](docs/policy_comparison_n20.png) | ![](docs/filter_error_n4.png)

@@ -27,6 +27,7 @@ void Config::validate() const {
     if (eps < 0 || eps > 1) throw std::invalid_argument("eps must be in [0,1]");
     if (p0 < 0 || p0 >= n * n) throw std::invalid_argument("p0 out of grid");
     if (beta <= 0 || beta >= 1) throw std::invalid_argument("beta must be in (0,1)");
+    if (strike_mine < 0 || strike_obj < 0) throw std::invalid_argument("strike costs must be >= 0");
     if (particles < 1) throw std::invalid_argument("particles must be >= 1");
     if ((2 * r + 1) * (2 * r + 1) > 64) throw std::invalid_argument("r too large for 64-bit offset mask");
     if (rh_depth < 1 || rh_samples < 1) throw std::invalid_argument("rh_depth, rh_samples must be >= 1");
@@ -133,6 +134,9 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
     lambda_.assign(L, 0.0);
     if (L > 1) lambda_[1] = cfg_.lambda_mine;
     if (L > 2) lambda_[2] = cfg_.lambda_obj;
+    strike_.assign(L, 0.0);
+    if (L > 1) strike_[1] = cfg_.strike_mine;
+    if (L > 2) strike_[2] = cfg_.strike_obj;
 }
 
 int Model::action_index(int di, int dj) const {
@@ -185,7 +189,7 @@ Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng)
 double Model::hazard_at(const std::vector<int8_t>& map, int pos) const {
     double h = 0;
     for (int k : prox_[pos]) h += lambda_[map[k]];
-    return h;
+    return h + strike_[map[pos]];
 }
 
 }  // namespace uuv

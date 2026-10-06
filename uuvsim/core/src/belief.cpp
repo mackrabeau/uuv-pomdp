@@ -96,12 +96,7 @@ double safety_cost(const Model& m, const std::vector<double>& pos, const std::ve
     double c = 0;
     for (int p = 0; p < m.num_cells; ++p) {
         if (pos[p] <= 0) continue;
-        for (const auto& t : m.trans(p, a)) {
-            double h = 0;
-            for (int k : m.prox(t.pos))
-                for (int l = 1; l < m.L; ++l) h += m.lambda(l) * cells[k * m.L + l];
-            c += pos[p] * t.prob * h;
-        }
+        for (const auto& t : m.trans(p, a)) c += pos[p] * t.prob * m.hazard(t.pos, cells.data());
     }
     return c;
 }
@@ -184,12 +179,7 @@ double FactoredBelief::safety(int a) const {
     const Model& m = *m_;
     double c = 0;
     for (int p : support_) {
-        for (const auto& t : m.trans(p, a)) {
-            double h = 0;
-            for (int k : m.prox(t.pos))
-                for (int l = 1; l < m.L; ++l) h += m.lambda(l) * cells_[k * m.L + l];
-            c += pos_[p] * t.prob * h;
-        }
+        for (const auto& t : m.trans(p, a)) c += pos_[p] * t.prob * m.hazard(t.pos, cells_.data());
     }
     return c;
 }

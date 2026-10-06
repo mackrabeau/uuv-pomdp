@@ -47,6 +47,8 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["disc_cost"] = col([](const StepRecord& r) { return r.disc_cost; });
     d["mine_exposure"] = col([](const StepRecord& r) { return r.mine_exposure; });
     d["obj_exposure"] = col([](const StepRecord& r) { return r.obj_exposure; });
+    d["mine_strikes"] = col([](const StepRecord& r) { return r.mine_strikes; });
+    d["obj_strikes"] = col([](const StepRecord& r) { return r.obj_strikes; });
     d["plan_ms"] = col([](const StepRecord& r) { return r.plan_ms; });
     d["filter_ms"] = col([](const StepRecord& r) { return r.filter_ms; });
     return d;
@@ -119,6 +121,8 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("lambda_mine", &Config::lambda_mine)
         .def_readwrite("lambda_obj", &Config::lambda_obj)
         .def_readwrite("beta", &Config::beta)
+        .def_readwrite("strike_mine", &Config::strike_mine)
+        .def_readwrite("strike_obj", &Config::strike_obj)
         .def_readwrite("info", &Config::info)
         .def_readwrite("horizon", &Config::horizon)
         .def_readwrite("particles", &Config::particles)
@@ -139,15 +143,16 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("eval", &Config::eval)
         .def_readwrite("value_net", &Config::value_net)
         .def_readwrite("boundary", &Config::boundary)
+        .def_readwrite("initial_scan", &Config::initial_scan)
         .def("validate", &Config::validate)
         .def("to_dict", [](const Config& c) {
             py::object o = py::cast(c);
             py::dict d;
             for (const char* k : {"n", "r", "L", "q", "slip", "eps", "p0", "known_position", "d_min", "lambda_exp",
-                                  "lambda_mine", "lambda_obj", "beta", "horizon", "particles", "resample_threshold",
+                                  "lambda_mine", "lambda_obj", "strike_mine", "strike_obj", "beta", "horizon", "particles", "resample_threshold",
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
                                   "pw_k", "pw_alpha", "rollout_eps", "threads", "rh_time_ms", "rh_quiesce",
-                                  "rh_prune", "eval", "value_net", "boundary"})
+                                  "rh_prune", "eval", "value_net", "boundary", "initial_scan"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
             return d;

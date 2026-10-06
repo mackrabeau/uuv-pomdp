@@ -490,8 +490,10 @@ int main(int argc, char** argv) {
             row("map accuracy", buf);
             std::snprintf(buf, sizeof buf, "%.3f", s.rec.p_true_pos);
             row("P(true position)", buf);
+            std::snprintf(buf, sizeof buf, "%d / %d", s.rec.mine_strikes, s.rec.obj_strikes);
+            row("STRIKES mine / object", buf);
             std::snprintf(buf, sizeof buf, "%d / %d", s.rec.mine_exposure, s.rec.obj_exposure);
-            row("mine / object exposure", buf);
+            row("near mine / object", buf);
             std::snprintf(buf, sizeof buf, "%.1f ms", s.rec.plan_ms);
             row("plan time (last step)", buf);
             std::snprintf(buf, sizeof buf, "%.1f / sec", sh.speed.load());
