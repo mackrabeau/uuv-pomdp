@@ -18,3 +18,6 @@ tests/__pycache__
 /uuvsim/python/uuvsim/_core*.so
 /uuvsim/python/uuvsim/_core*.pyd
 *.egg-info/
+
+# wandb download cache (legacy runs); its paths contain ":" which Windows cannot check out
+/artifacts/
