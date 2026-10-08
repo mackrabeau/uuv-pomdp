@@ -58,16 +58,17 @@ from uuvsim.setups import SETUPS, make_config
 from uuvsim.valuenet import ValueCNN2, d4, export_v2
 
 PRESETS = {
-    # training hours (the held-out test runs after, ~10-30 min), episodes per
-    # iteration, MCTS sims while playing, trunk channels, test episodes.
+    # training hours (the held-out test runs after), episodes per iteration,
+    # MCTS sims while playing, trunk channels, test episodes, test sizes.
     # Measured on 4 cores: one MCTS step with a 16-channel net is ~0.1 s at
     # n=20 (150 sims), ~2x for 24 channels, ~3.5x for 32 channels.
+    # The n=40 test uses an 800-step horizon (area-scaled), ~45-60 min.
     "2h": {"hours": 1.6, "episodes": 72, "play_sims": 150, "channels": 16, "artifact_every": 0,
-           "test_episodes": 8},
-    "overnight": {"hours": 9.5, "episodes": 144, "play_sims": 200, "channels": 24, "artifact_every": 5,
-                  "test_episodes": 16},
-    "weekend": {"hours": 44.0, "episodes": 192, "play_sims": 250, "channels": 32, "artifact_every": 8,
-                "test_episodes": 32},
+           "test_episodes": 16, "test_sizes": [20]},
+    "overnight": {"hours": 8.5, "episodes": 144, "play_sims": 200, "channels": 24, "artifact_every": 5,
+                  "test_episodes": 16, "test_sizes": [20, 40]},
+    "weekend": {"hours": 42.0, "episodes": 192, "play_sims": 250, "channels": 32, "artifact_every": 8,
+                "test_episodes": 32, "test_sizes": [20, 40]},
 }
 
 
@@ -258,23 +259,41 @@ def fit(model, target_model, buffer, args, device, opt, mc, scaler):
 
 def diagnostics(model, episodes, args, device, w):
     """corr of V with realised discounted returns on held-out self-play
-    episodes (states with >= mc_tail steps left), per head and scalarised."""
-    pr, pc, tr, tc = [], [], [], []
+    episodes, per grid size (the planner compares beliefs of one size; pooling
+    sizes inflates corr through scale alone). Only states with >= --diag-tail
+    steps left (beta^150 = 0.05), so the episode end barely truncates the
+    realised return."""
+    by_n = {}
     for ep in episodes:
-        idx = np.arange(0, max(1, len(ep["cR"]) - args.mc_tail), 3)
+        idx = np.arange(0, max(0, len(ep["cR"]) - args.diag_tail))
+        if len(idx) == 0:
+            continue
         vr, vc = predict(model, ep["x"][idx], device)
-        pr.extend(vr)
-        pc.extend(vc)
-        tr.extend(disc_returns(ep["cR"], args.beta)[idx])
-        tc.extend(disc_returns(ep["cC"], args.beta)[idx])
-    pr, pc, tr, tc = map(np.asarray, (pr, pc, tr, tc))
+        d = by_n.setdefault(ep["n"], ([], [], [], []))
+        d[0].extend(vr)
+        d[1].extend(vc)
+        d[2].extend(disc_returns(ep["cR"], args.beta)[idx])
+        d[3].extend(disc_returns(ep["cC"], args.beta)[idx])
 
     def corr(a, b):
         return float(np.corrcoef(a, b)[0, 1]) if len(a) > 2 and a.std() > 0 and b.std() > 0 else float("nan")
 
-    return {"corr_R": corr(pr, tr), "corr_C": corr(pc, tc), "corr": corr(pr + w * pc, tr + w * tc),
-            "bias_R": float((pr - tr).mean()), "bias_C": float((pc - tc).mean()),
-            "mean_R": float(tr.mean()), "mean_C": float(tc.mean())}
+    out, cs, crs, ccs, wts = {}, [], [], [], []
+    for n in sorted(by_n):
+        pr, pc, tr, tc = map(np.asarray, by_n[n])
+        c, cr, cc = corr(pr + w * pc, tr + w * tc), corr(pr, tr), corr(pc, tc)
+        out[f"corr_n{n}"] = c
+        out[f"bias_R_n{n}"] = float((pr - tr).mean())
+        if not np.isnan(c):
+            cs.append(c), crs.append(cr), ccs.append(cc), wts.append(len(pr))
+    if wts:
+        out["corr"] = float(np.average(cs, weights=wts))  # mean within-size corr
+        out["corr_R"] = float(np.nanmean(crs))
+        out["corr_C"] = float(np.nanmean(ccs))
+    else:
+        out["corr"] = out["corr_R"] = out["corr_C"] = float("nan")
+    out["states"] = int(sum(wts))
+    return out
 
 
 # ---------------------------------------------------------------- evaluation
@@ -286,16 +305,18 @@ def disc_strikes(log, beta):
 
 def evaluate(args, runs, sizes, seeds, horizon):
     """runs: [(name, policy, cfg overrides)] on shared seeds (paired).
-    An override "max_n" skips that run on larger grids."""
+    horizon: int, or a function n -> horizon. An override "max_n" skips that
+    run on larger grids."""
     res = {}
     for n in sizes:
+        hz = horizon(n) if callable(horizon) else horizon
         for name, policy, over in runs:
             over = dict(over)
             if n > over.pop("max_n", n):
                 continue
             net = over.pop("value_net", None)
             cc = over.pop("mcts_cc", None)
-            cfg = cfg_for(args, n, policy_net=net, cc=cc, horizon=horizon,
+            cfg = cfg_for(args, n, policy_net=net, cc=cc, horizon=hz,
                           sims=over.pop("mcts_sims", args.eval_sims), **over)
             logs = uuvsim.run_batch(cfg, "rbpf", policy, seeds, threads=args.threads)
             key = f"n{n}/{name}"
@@ -333,11 +354,14 @@ def main():
     ap.add_argument("--rollout-depth", type=int, default=0, help="0 = leaf value only (tuned)")
     ap.add_argument("--ucb-c", type=float, default=3.0)
     ap.add_argument("--pw-k", type=float, default=1.0)
-    ap.add_argument("--budget", type=float, default=0.5, help="D = cc_budget: E[sum beta^t strikes]")
+    ap.add_argument("--budget", type=float, default=0.05,
+                    help="D = cc_budget: E[sum beta^t mine strikes] (also the gate's feasibility bound)")
     ap.add_argument("--mix-plain", type=float, default=0.2, help="fraction of self-play without the net")
     ap.add_argument("--beta", type=float, default=0.98, help="must match Config.beta")
     ap.add_argument("--mc-iters", type=int, default=1, help="warm-start iterations with Monte Carlo targets")
-    ap.add_argument("--mc-tail", type=int, default=80, help="MC/diagnostics: only states with this many steps left")
+    ap.add_argument("--mc-tail", type=int, default=80, help="MC warm start: only states with this many steps left")
+    ap.add_argument("--diag-tail", type=int, default=150, help="diagnostics: only states with this many steps left")
+    ap.add_argument("--diag-iters", type=int, default=3, help="diagnostics pool: held-out episodes of the last k iterations")
     ap.add_argument("--nstep", type=int, default=20)
     ap.add_argument("--buffer-episodes", type=int, default=600, help="replay buffer size (most recent episodes)")
     ap.add_argument("--epochs", type=int, default=3)
@@ -350,12 +374,15 @@ def main():
     ap.add_argument("--r-scale", type=float, default=50.0, help="loss scale of V_R")
     ap.add_argument("--c-scale", type=float, default=0.05, help="loss scale of V_C")
     ap.add_argument("--c-weight", type=float, default=1.0)
-    ap.add_argument("--rank-weight", type=float, default=0.1, help="0 disables the ranking loss")
+    ap.add_argument("--rank-weight", type=float, default=0.0,
+                    help="ranking loss weight (0 = off; the 2h run did not learn it)")
     ap.add_argument("--rank-batch", type=int, default=8, help="root decisions per minibatch")
     ap.add_argument("--root-every", type=int, default=10, help="record every k-th root decision")
     ap.add_argument("--gate-size", type=int, default=20)
     ap.add_argument("--gate-episodes", type=int, default=16)
-    ap.add_argument("--test-sizes", type=int, nargs="+", default=[20, 40])
+    ap.add_argument("--test-sizes", type=int, nargs="+", default=None)
+    ap.add_argument("--test-horizon", default="area",
+                    help="'area' = horizon * (n/20)^2 (n=40 -> 800, so the map can be covered), or an int")
     ap.add_argument("--test-episodes", type=int, default=None)
     ap.add_argument("--rh2net-max-n", type=int, default=20,
                     help="test rh depth 2 + net only up to this size (~1 s/step at n=20, ~3 s at n=40)")
@@ -405,7 +432,7 @@ def main():
     t_start = time.time()
     print(f"device={device}  params={sum(p.numel() for p in model.parameters())}  "
           f"receptive field {model.receptive_field()}  setup={args.setup}  budget {budget_s / 3600:.2f} h")
-    buffer, held = [], []
+    buffer, held_hist = [], []
     gate_seeds = [900_000 + s for s in range(args.gate_episodes)]
     with ThreadPoolExecutor(max_workers=args.threads) as pool:
         it = state["iter"]
@@ -413,14 +440,15 @@ def main():
             t_iter = time.time()
             data = play(args, state["best_path"], it, pool)
             t_play = time.time() - t_iter
-            held = data[-max(2, len(data) // 10):]  # diagnostics on this iteration's last episodes
+            held = data[-max(2, len(data) // 10):]  # not trained on; diagnostics only
+            held_hist = (held_hist + [held])[-args.diag_iters:]
             buffer = (buffer + data[:len(data) - len(held)])[-args.buffer_episodes:]
             mc = it < args.mc_iters
             t0 = time.time()
             target_model = copy.deepcopy(model)
             stats = fit(model, target_model, buffer, args, device, opt, mc, scaler)
             t_fit = time.time() - t0
-            diag = diagnostics(model, held, args, device, strike_w)
+            diag = diagnostics(model, [e for h in held_hist for e in h], args, device, strike_w)
             cand = os.path.abspath(os.path.join(args.out, f"value_it{it}.bin"))  # C++ caches nets by path
             export_v2(model, cand)
             t0 = time.time()
@@ -444,9 +472,11 @@ def main():
                    "t_play": t_play, "t_fit": t_fit, "t_eval": t_eval}
             state["history"].append(rec)
             print(f"iter {it} {'MC' if mc else 'TD'}: loss R {stats['loss_R']:.3f} C {stats['loss_C']:.3f}"
-                  f" rank {stats['loss_rank']:.3f} (agree {stats['rank_agree']:.2f}) | corr {diag['corr']:.3f}"
-                  f" (R {diag['corr_R']:.3f}, C {diag['corr_C']:.3f}) | gate map {score:.1f} strikes {ds:.3f}"
-                  f" {'ACCEPT' if accepted else 'reject'} | {t_play:.0f}s play {t_fit:.0f}s fit {t_eval:.0f}s eval",
+                  + (f" rank {stats['loss_rank']:.3f} (agree {stats['rank_agree']:.2f})" if args.rank_weight > 0 else "")
+                  + f" | corr within size {diag['corr']:.3f} (R {diag['corr_R']:.3f}, C {diag['corr_C']:.3f};"
+                  + "".join(f" n{k[6:]} {v:.2f}" for k, v in diag.items() if k.startswith("corr_n"))
+                  + f"; {diag['states']} states) | gate map {score:.1f} strikes {ds:.3f}"
+                  + f" {'ACCEPT' if accepted else 'reject'} | {t_play:.0f}s play {t_fit:.0f}s fit {t_eval:.0f}s eval",
                   flush=True)
             it += 1
             state["iter"] = it
@@ -480,7 +510,11 @@ def main():
     if args.test_rh3:
         runs.insert(1, ("rh3x3", "rh", {"rh_depth": 3, "rh_samples": 3}))
     test_seeds = [500_000 + s for s in range(args.test_episodes)]
-    test = evaluate(args, runs, args.test_sizes, test_seeds, args.horizon)
+    if args.test_horizon == "area":
+        test_h = lambda n: max(args.horizon, round(args.horizon * (n / 20) ** 2))  # noqa: E731
+    else:
+        test_h = int(args.test_horizon)
+    test = evaluate(args, runs, args.test_sizes, test_seeds, test_h)
     print("\nheld-out test (fresh seeds): map error / discounted strikes / ms per step")
     for n in args.test_sizes:
         for name, _, _ in runs:
