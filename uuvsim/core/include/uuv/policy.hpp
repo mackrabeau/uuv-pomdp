@@ -25,11 +25,28 @@
 
 namespace uuv {
 
+// Root statistics of the last MCTS decision (cfg.record_root): per action
+// the visit count, Q_R / Q_C estimates, immediate costs, and the features of
+// one sampled child belief. Training data for the value net's ranking loss.
+struct RootInfo {
+    int chosen = -1;
+    double lambda = 0;
+    int N[9] = {};
+    double QR[9] = {}, QC[9] = {}, cR[9] = {}, cC[9] = {};
+    bool has_child[9] = {};
+    double child_cR[9] = {};      // immediate R cost of that sampled child (cR + info term)
+    std::vector<float> child_feat;  // 9 x C x n x n
+};
+
 class Policy {
 public:
     virtual ~Policy() = default;
     virtual int act(const Belief& b, Rng& rng) = 0;
     virtual const char* name() const = 0;
+    // CC-POMCP state (0 for other policies)
+    virtual double cc_lambda() const { return 0.0; }
+    virtual double cc_hat() const { return 0.0; }
+    virtual const RootInfo* root_info() const { return nullptr; }
     virtual void reset() {}
 };
 

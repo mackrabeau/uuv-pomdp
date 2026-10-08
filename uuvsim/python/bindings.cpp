@@ -54,6 +54,8 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["obj_occupancy"] = col([](const StepRecord& r) { return r.obj_occupancy; });
     d["plan_ms"] = col([](const StepRecord& r) { return r.plan_ms; });
     d["filter_ms"] = col([](const StepRecord& r) { return r.filter_ms; });
+    d["cc_lambda"] = col([](const StepRecord& r) { return r.cc_lambda; });
+    d["cc_hat"] = col([](const StepRecord& r) { return r.cc_hat; });
     return d;
 }
 
@@ -144,6 +146,12 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("pw_alpha", &Config::pw_alpha)
         .def_readwrite("rollout_eps", &Config::rollout_eps)
         .def_readwrite("threads", &Config::threads)
+        .def_readwrite("mcts_cc", &Config::mcts_cc)
+        .def_readwrite("cc_budget", &Config::cc_budget)
+        .def_readwrite("cc_alpha", &Config::cc_alpha)
+        .def_readwrite("cc_lambda0", &Config::cc_lambda0)
+        .def_readwrite("cc_lambda_max", &Config::cc_lambda_max)
+        .def_readwrite("record_root", &Config::record_root)
         .def_readwrite("rh_time_ms", &Config::rh_time_ms)
         .def_readwrite("rh_quiesce", &Config::rh_quiesce)
         .def_readwrite("rh_prune", &Config::rh_prune)
@@ -274,6 +282,36 @@ PYBIND11_MODULE(_core, mod) {
         .def("cell_marginals",
              [](const Episode& e) { return grid(e.belief().cell_marginals(), e.model().n, e.model().L); })
         .def("log", [](const Episode& e) { return log_to_dict(e.log()); })
+        .def("root_info",
+             [](const Episode& e) -> py::object {
+                 const RootInfo* ri = e.policy().root_info();
+                 if (!ri || ri->chosen < 0) return py::none();
+                 constexpr int A = Model::num_actions;
+                 auto arr = [&](const auto* v) {
+                     py::array_t<double> a(A);
+                     for (int i = 0; i < A; ++i) a.mutable_data()[i] = (double)v[i];
+                     return a;
+                 };
+                 py::dict d;
+                 d["chosen"] = ri->chosen;
+                 d["lambda"] = ri->lambda;
+                 d["N"] = arr(ri->N);
+                 d["QR"] = arr(ri->QR);
+                 d["QC"] = arr(ri->QC);
+                 d["cR"] = arr(ri->cR);
+                 d["cC"] = arr(ri->cC);
+                 d["child_cR"] = arr(ri->child_cR);
+                 d["has_child"] = arr(ri->has_child);
+                 const int n = e.model().n;
+                 py::array_t<float> f({A, kFeatureChannels, n, n});
+                 if (ri->child_feat.size() == f.size())
+                     std::copy(ri->child_feat.begin(), ri->child_feat.end(), f.mutable_data());
+                 else
+                     std::fill(f.mutable_data(), f.mutable_data() + f.size(), 0.0f);
+                 d["child_feat"] = f;
+                 return d;
+             },
+             "MCTS root statistics of the last decision (Config.record_root), else None.")
         .def("features", [](const Episode& e) { return features_of(e.model(), e.belief()); },
              "Value-net input features of the current belief, float32 (C, n, n).")
         .def("last", [](const Episode& e) {
@@ -309,5 +347,16 @@ PYBIND11_MODULE(_core, mod) {
             return ValueNet::load(path)->forward(x.data(), (int)x.shape(1));
         },
         "C++ forward pass of a value-net file (for parity checks with PyTorch).");
+    mod.def(
+        "net_forward_heads",
+        [](const std::string& path, py::array_t<float, py::array::c_style | py::array::forcecast> x) {
+            if (x.ndim() != 3 || x.shape(0) != kFeatureChannels || x.shape(1) != x.shape(2))
+                throw std::invalid_argument("features must be (C, n, n)");
+            auto net = ValueNet::load(path);
+            std::vector<double> out(net->num_heads());
+            net->forward_heads(x.data(), (int)x.shape(1), out.data());
+            return out;
+        },
+        "C++ forward pass returning every head (after scale/bias/transform): [V_R, V_C].");
     mod.def("exact_state_count", [](const Config& c) { return ExactBelief::state_count(Model(c)); });
 }

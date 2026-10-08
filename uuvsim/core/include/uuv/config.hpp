@@ -86,6 +86,21 @@ struct Config {
     double rollout_eps = 0.2;  // rollout: random action probability
     int threads = 1;         // MCTS root-parallel trees
 
+    // ==== CC-POMCP (Lee, Kim, Poupart & Kim, NeurIPS 2018) ====
+    // MCTS keeps separate estimates Q_R (cost without mine strikes) and Q_C
+    // (expected discounted mine strikes), searches on Q_R + lambda * Q_C, and
+    // updates lambda online toward the admissible budget c_hat:
+    //   lambda <- clip(lambda + alpha_n (Q_C(root, a*) - c_hat), 0, lambda_max)
+    // After acting, c_hat <- (c_hat - C(b, a)) / beta (deterministic policy).
+    // The shield (shield_delta) still applies on top. Without mcts_cc the
+    // weight is the fixed strike_mine.
+    bool mcts_cc = false;
+    double cc_budget = 0.5;       // c_hat at t=0: E[sum_t beta^t mine strikes]
+    double cc_alpha = 500.0;      // step size alpha_n = cc_alpha / n^0.6
+    double cc_lambda0 = 300.0;    // initial lambda (warm-started across steps)
+    double cc_lambda_max = 5000.0;
+    bool record_root = false;     // keep root statistics + one child per action (training data)
+
     // ==== search extensions (receding horizon) ====
     int rh_time_ms = 0;        // >0: iterative deepening until this budget
     double rh_quiesce = 0.0;   // >0: extend a leaf one ply if H(pos) exceeds this

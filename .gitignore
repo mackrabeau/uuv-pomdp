@@ -21,3 +21,4 @@ tests/__pycache__
 
 # wandb download cache (legacy runs); its paths contain ":" which Windows cannot check out
 /artifacts/
+__pycache__/

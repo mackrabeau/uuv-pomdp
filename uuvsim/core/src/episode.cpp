@@ -142,6 +142,8 @@ void Episode::record(int action, double c_safe, double c_exp, double plan_ms, do
     r.mine_occupancy = (prev ? prev->mine_occupancy : 0) + (action >= 0 && map_[pos_] == 1 ? 1 : 0);
     r.obj_occupancy = (prev ? prev->obj_occupancy : 0) + (action >= 0 && map_[pos_] == 2 ? 1 : 0);
     r.plan_ms = plan_ms;
+    r.cc_lambda = policy_->cc_lambda();
+    r.cc_hat = policy_->cc_hat();
     r.filter_ms = filter_ms;
     log_.push_back(r);
 }

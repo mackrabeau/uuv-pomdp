@@ -55,6 +55,11 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "pw_alpha") return D(c.pw_alpha);
     if (key == "rollout_eps") return D(c.rollout_eps);
     if (key == "threads") return I(c.threads);
+    if (key == "mcts_cc") { c.mcts_cc = (val == "1" || val == "true"); return true; }
+    if (key == "cc_budget") return D(c.cc_budget);
+    if (key == "cc_alpha") return D(c.cc_alpha);
+    if (key == "cc_lambda0") return D(c.cc_lambda0);
+    if (key == "cc_lambda_max") return D(c.cc_lambda_max);
     if (key == "rh_time_ms") return I(c.rh_time_ms);
     if (key == "rh_quiesce") return D(c.rh_quiesce);
     if (key == "rh_prune") return D(c.rh_prune);

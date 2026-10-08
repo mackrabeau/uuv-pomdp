@@ -19,6 +19,7 @@ from ._core import (  # noqa: F401
     Planner,
     exact_state_count,
     net_forward,
+    net_forward_heads,
     policy_kinds,
     run_batch,
 )
@@ -26,5 +27,5 @@ from ._core import (  # noqa: F401
 METRICS = (
     "hamming", "msee_pos", "p_true_pos", "map_accuracy", "H_fact", "H_pos", "rao",
     "c_safe", "p_strike", "c_exp", "cost", "disc_cost", "mine_exposure", "obj_exposure", "mine_strikes", "obj_strikes", "mine_occupancy", "obj_occupancy",
-    "plan_ms", "filter_ms",
+    "plan_ms", "filter_ms", "cc_lambda", "cc_hat",
 )

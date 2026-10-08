@@ -37,6 +37,7 @@ struct StepRecord {
     int mine_occupancy = 0;   // cumulative steps spent on a mine cell
     int obj_occupancy = 0;    // cumulative steps spent on an object cell (parking)
     double plan_ms = 0, filter_ms = 0;
+    double cc_lambda = 0, cc_hat = 0;  // CC-POMCP multiplier and admissible budget after this step
 };
 
 class Episode {

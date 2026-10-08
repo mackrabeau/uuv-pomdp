@@ -80,10 +80,15 @@ public:
     // expected hazard of being at cell p (proximity + strike), given
     // per-cell label marginals `cells` (n^2 x L)
     double hazard(int p, const double* cells) const {
+        return hazard_r(p, cells) + strike_[1] * cells[p * L + 1];
+    }
+    // the same without the MINE strike term: hazard = hazard_r + strike_mine * P(mine at p).
+    // Separates the constrained quantity (mine strikes) from the rest of the cost.
+    double hazard_r(int p, const double* cells) const {
         double h = 0;
         for (int k : prox_[p])
             for (int l = 1; l < L; ++l) h += lambda_[l] * cells[k * L + l];
-        for (int l = 1; l < L; ++l) h += strike_[l] * cells[p * L + l];
+        for (int l = 2; l < L; ++l) h += strike_[l] * cells[p * L + l];
         return h;
     }
 

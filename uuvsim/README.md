@@ -89,6 +89,36 @@ python uuvsim/scripts/train_value.py --wandb            # writes models/value_be
 python uuvsim/scripts/policy_comparison.py --policies rh --set eval=net value_net=models/value_best.bin rh_depth=1
 ```
 
+### Value net on the GPU (two heads + CC-POMCP)
+
+Windows, from a *Developer PowerShell* (Python 3.12, VS 2022 Build Tools):
+
+```powershell
+git clone -b claude/gpu-value-learning https://github.com/mackrabeau/uuv-pomdp.git
+cd uuv-pomdp
+py -3.12 -m venv .venv; .venv\Scripts\activate
+pip install ./uuvsim wandb
+pip install torch --index-url https://download.pytorch.org/whl/cu124   # CUDA build for the GTX 1660
+python -c "import torch; print(torch.cuda.is_available())"             # must print True
+wandb login
+python uuvsim/scripts/train_value_gpu.py --preset 2h --wandb           # ~1.6 h training + test
+python uuvsim/scripts/train_value_gpu.py --preset overnight --wandb --out models/overnight
+python uuvsim/scripts/value_diagnostics.py models/gpu/value_best.bin --sizes 20 40
+```
+
+- Presets: `2h` (16 channels), `overnight` (24 channels, about 9.5 h),
+  `weekend` (32 channels, about 44 h).
+- `--resume` continues from `<out>/ckpt.pt` (the replay buffer restarts).
+- Data generation (C++, all CPU threads) is the bottleneck. The GPU only
+  trains.
+- wandb logs every iteration: losses, corr vs realised returns, gate
+  results. Checkpoint artifacts are uploaded sparsely (`--artifact-every`)
+  plus the final net.
+- `--setup sparse|sparse-block|uniform` plus `--set KEY=VALUE`.
+- Use the net in a planner: `--set eval=net value_net=models/gpu/value_best.bin`,
+  and add `mcts_cc=true cc_budget=0.5` for CC-POMCP (needs the two-head
+  net).
+
 ```python
 import uuvsim
 cfg = uuvsim.Config(n=20, r=2, slip=0.1, horizon=200)

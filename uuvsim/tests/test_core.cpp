@@ -389,6 +389,77 @@ static void test_value_net_file() {
     std::remove(path.c_str());
 }
 
+// v2 file: trunk picks the entropy channel; head R sums it (x2), head C is
+// softplus of a zero layer (ln 2 per cell, x0.1).
+static void test_value_net_v2() {
+    std::printf("value net v2 (two heads)\n");
+    const std::string path = "uuv_test_net2.bin";
+    {
+        std::ofstream f(path, std::ios::binary);
+        auto i32 = [&](int32_t v) { f.write(reinterpret_cast<char*>(&v), 4); };
+        auto f32 = [&](float v) { f.write(reinterpret_cast<char*>(&v), 4); };
+        auto layer1x1 = [&](int cin, const std::vector<float>& w, bool relu) {
+            i32(cin), i32(1), i32(1), i32(1), i32(relu);
+            for (float v : w) f32(v);
+            f32(0.0f);
+        };
+        f.write("UUVN", 4);
+        i32(2), i32(kFeatureChannels), i32(1);
+        std::vector<float> pick(kFeatureChannels, 0.0f);
+        pick[3] = 1.0f;
+        layer1x1(kFeatureChannels, pick, true);
+        i32(2);
+        i32(0), f32(2.0f), f32(0.5f), i32(1);
+        layer1x1(1, {1.0f}, false);
+        i32(1), f32(0.1f), f32(0.0f), i32(1);
+        layer1x1(1, {0.0f}, false);
+    }
+    Config c;
+    c.n = 9;
+    c.eval = "net";
+    c.value_net = path;
+    Model m(c);
+    FactoredBelief b(m, 0);
+    auto ev = make_evaluator(m);
+    double vr = 0, vc = 0;
+    ev->values(b, &vr, &vc);
+    const double er = 2.0 * m.num_cells + 0.5, ec = 0.1 * m.num_cells * std::log(2.0);
+    CHECK(ev->has_cost_head(), "v2 net should have a cost head");
+    CHECK(std::abs(vr - er) < 1e-4 && std::abs(vc - ec) < 1e-4, "v2 heads %g %g expected %g %g", vr, vc, er, ec);
+    CHECK(std::abs(ev->value(b) - (er + c.strike_mine * ec)) < 1e-3, "v2 scalarised value");
+    std::remove(path.c_str());
+}
+
+// CC-POMCP: runs, the shield still binds, lambda stays in [0, max], and the
+// admissible budget follows c_hat <- (c_hat - p_strike) / beta.
+static void test_cc_mcts() {
+    std::printf("cc-pomcp mcts\n");
+    Config d;
+    d.n = 12;
+    d.horizon = 30;
+    d.q = {0.9, 0.05, 0.05};
+    d.shield_delta = 0.01;
+    d.stay_no_slip = true;
+    d.mcts_sims = 200;
+    d.mcts_cc = true;
+    d.record_root = true;
+    Episode ep(d, "rbpf", "mcts", 5);
+    ep.run();
+    int over = 0;
+    double chat = d.cc_budget;
+    for (size_t t = 1; t < ep.log().size(); ++t) {
+        const auto& r = ep.log()[t];
+        over += r.p_strike > d.shield_delta + 1e-12;
+        CHECK(r.cc_lambda >= 0 && r.cc_lambda <= d.cc_lambda_max, "lambda out of range %g", r.cc_lambda);
+        chat = std::max(0.0, (chat - r.p_strike) / d.beta);
+        CHECK(std::abs(r.cc_hat - chat) < 1e-9, "c_hat %g expected %g at t=%zu", r.cc_hat, chat, t);
+    }
+    CHECK(over <= 3, "ccmcts: %d steps above delta", over);
+    const RootInfo* ri = ep.policy().root_info();
+    CHECK(ri && ri->chosen >= 0 && (int)ri->child_feat.size() == Model::num_actions * kFeatureChannels * 144,
+          "root info missing");
+}
+
 static void test_search_extensions() {
     std::printf("search extensions run\n");
     for (std::string ev : {"none"}) {
@@ -420,6 +491,8 @@ int main() {
     test_policies_and_episode();
     test_lawnmower_coverage();
     test_value_net_file();
+    test_value_net_v2();
+    test_cc_mcts();
     test_search_extensions();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
