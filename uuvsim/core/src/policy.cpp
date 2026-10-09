@@ -545,7 +545,13 @@ int frontier_action(const FactoredBelief& b, double eps, Rng& rng) {
     if (rng.uniform() < eps) return rng.below(Model::num_actions);
     const Model& m = b.model();
     const int est = b.map_position();
-    const double thresh = 0.5 * std::log((double)m.L);
+    // "unexplored" = entropy at least half the prior's. (Was 0.5 log L, which
+    // equals this only for the uniform prior; under a sparse prior every
+    // cell fell below it and the rollouts became random walks.)
+    double h0 = 0;
+    for (double q : m.prior())
+        if (q > 0) h0 -= q * std::log(q);
+    const double thresh = 0.5 * h0;
     int best = -1, bestd = std::numeric_limits<int>::max(), seen = 0;
     const int ei = m.row(est), ej = m.col(est);
     for (int k = 0; k < m.num_cells; ++k) {
