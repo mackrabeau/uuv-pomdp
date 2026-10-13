@@ -28,13 +28,7 @@ Episode::Episode(const Config& cfg, const std::string& filter, const std::string
     belief_ = make_belief(filter, model_, cfg.p0);
     policy_ = make_policy(policy, model_);
     Rng map_rng(hash_seed(seed, kMap));
-    map_ = model_.sample_map(map_rng);
-    if (cfg.safe_launch && model_.L > 1 && map_[cfg.p0] == 1) {
-        // redraw only the launch cell, from q restricted to non-mine labels
-        std::vector<double> w = model_.prior();
-        w[1] = 0.0;
-        map_[cfg.p0] = (int8_t)map_rng.categorical(w.data(), model_.L);
-    }
+    map_ = model_.sample_world(map_rng);
     pos_ = cfg.p0;
     path_.push_back(pos_);
     if (cfg.initial_scan) {
@@ -101,6 +95,17 @@ void Episode::record(int action, double c_safe, double c_exp, double plan_ms, do
         correct += (am == map_[k]);
     }
     r.hamming = ham;
+    if (m.L > 1) {
+        for (int k = 0; k < m.num_cells; ++k) {
+            const bool det = cells[k * m.L + 1] >= 0.5;
+            if (map_[k] == 1) {
+                r.mines_total += 1;
+                r.mines_found += det;
+            } else {
+                r.false_mines += det;
+            }
+        }
+    }
     r.map_accuracy = correct / m.num_cells;
 
     double msee = 0;

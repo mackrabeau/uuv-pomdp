@@ -29,6 +29,16 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
         c.q = q;
         return true;
     }
+    if (key == "world_q") {
+        std::vector<double> q;
+        std::stringstream ss(val);
+        std::string part;
+        while (std::getline(ss, part, ',')) q.push_back(std::stod(part));
+        c.world_q = q;
+        return true;
+    }
+    if (key == "world_mines") return I(c.world_mines);
+    if (key == "world_objects") return I(c.world_objects);
     if (key == "slip") return D(c.slip);
     if (key == "eps") return D(c.eps);
     if (key == "p0") return I(c.p0);
@@ -66,6 +76,8 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "pw_alpha") return D(c.pw_alpha);
     if (key == "rollout_eps") return D(c.rollout_eps);
     if (key == "threads") return I(c.threads);
+    if (key == "path_risk_weight") return D(c.path_risk_weight);
+    if (key == "path_block") return D(c.path_block);
     if (key == "mcts_cc") { c.mcts_cc = (val == "1" || val == "true"); return true; }
     if (key == "cc_budget") return D(c.cc_budget);
     if (key == "cc_alpha") return D(c.cc_alpha);

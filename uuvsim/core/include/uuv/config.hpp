@@ -39,6 +39,18 @@ struct Config {
     // UUV is not told; the initial scan reveals its own cell.
     bool safe_launch = true;
 
+    // ==== true world (how the simulator draws the TRUE map) ====
+    // The agent's prior is q. The true map can come from a different
+    // distribution (a misspecified prior, e.g. agent uniform, world sparse):
+    //   world_q       iid per-cell probabilities (empty = same as q)
+    //   world_mines   exact number of mines, placed uniformly at random
+    //   world_objects exact number of objects
+    // If either count is >= 0 the map is drawn in count mode: exactly that
+    // many mines / objects (an unset count means 0), the rest empty.
+    std::vector<double> world_q;
+    int world_mines = -1;
+    int world_objects = -1;
+
     // ==== stage cost (paper eq. 21) ====
     double d_min = 1.0;
     double lambda_exp = 5.0;
@@ -99,7 +111,16 @@ struct Config {
     double cc_alpha = 500.0;      // step size alpha_n = cc_alpha / n^0.6
     double cc_lambda0 = 300.0;    // initial lambda (warm-started across steps)
     double cc_lambda_max = 5000.0;
-    bool record_root = false;     // keep root statistics + one child per action (training data)
+    bool record_root = false;
+
+    // ==== safe path planner (lawnmower routing; destinations later) ====
+    // Shortest path over the belief map, 8-connected. Entering cell k costs
+    // 1 + path_risk_weight * max(0, P(mine at k) - q_mine) (objects added
+    // when they block): only risk above the prior counts, since every
+    // unscanned route has it. Cells with P(mine) >= path_block are impassable. The shield
+    // still checks every executed step.
+    double path_risk_weight = 20.0;
+    double path_block = 0.5;     // keep root statistics + one child per action (training data)
 
     // ==== search extensions (receding horizon) ====
     int rh_time_ms = 0;        // >0: iterative deepening until this budget

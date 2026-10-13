@@ -2,7 +2,9 @@
 
 Each variant is NAME=POLICY[:KEY=VAL,KEY=VAL...]. Reports per grid size the
 final map error, discounted mine strikes, fraction of steps the UUV did not
-move ("still"), and planning ms per step; then paired differences (95% CI)
+move ("still"), distinct cells visited, MAP map accuracy, mines found
+(P(mine) >= 0.5 at a true mine, summed over episodes), false mine calls per
+episode, and planning ms per step; then paired differences (95% CI)
 against the first variant.
 
 The horizon scales with the grid area by default (T = horizon * (n/20)^2),
@@ -59,7 +61,8 @@ def main():
     for n in args.sizes:
         T = args.horizon if args.fixed_horizon else max(args.horizon, round(args.horizon * (n / 20) ** 2))
         print(f"\nn={n}  T={T}  {args.episodes} paired seeds  setup={args.setup}")
-        print(f"  {'variant':<14} {'map err':>14} {'disc strikes':>15} {'strikes':>8} {'still':>6} {'ms/step':>8}")
+        print(f"  {'variant':<14} {'map err':>14} {'disc strikes':>15} {'strikes':>8} {'still':>6} {'cells':>6}"
+              f" {'acc':>6} {'mines found':>12} {'false':>6} {'ms/step':>8}")
         rows = {}
         for name, policy, over in variants:
             cfg = make_config(args.setup, list(args.set) + over, n=n, horizon=T)
@@ -71,14 +74,20 @@ def main():
                 "disc_strikes": [disc_strikes(l, cfg.beta) for l in logs],
                 "mine_strikes": [float(l["mine_strikes"][-1]) for l in logs],
                 "still": [float(np.mean(np.diff(l["true_pos"]) == 0)) for l in logs],
+                "map_accuracy": [float(l["map_accuracy"][-1]) for l in logs],
+                "mines_found": [float(l["mines_found"][-1]) for l in logs],
+                "mines_total": [float(l["mines_total"][-1]) for l in logs],
+                "false_mines": [float(l["false_mines"][-1]) for l in logs],
+                "distinct": [len(set(l["true_pos"].astype(int).tolist())) for l in logs],
                 "plan_ms": float(np.mean([l["plan_ms"][1:].mean() for l in logs])),
                 "wall_s": time.time() - t0,
             }
             rows[name] = r
             hm, ds = mean_ci(r["hamming"]), mean_ci(r["disc_strikes"])
             print(f"  {name:<14} {hm[0]:7.1f} ±{hm[1]:<5.1f} {ds[0]:7.3f} ±{ds[1]:<6.3f} "
-                  f"{np.mean(r['mine_strikes']):8.2f} {100 * np.mean(r['still']):5.0f}% {r['plan_ms']:8.1f}",
-                  flush=True)
+                  f"{np.mean(r['mine_strikes']):8.2f} {100 * np.mean(r['still']):5.0f}% {np.mean(r['distinct']):6.0f}"
+                  f" {100 * np.mean(r['map_accuracy']):5.1f}% {np.sum(r['mines_found']):5.0f}/{np.sum(r['mines_total']):<6.0f}"
+                  f" {np.mean(r['false_mines']):6.2f} {r['plan_ms']:8.1f}", flush=True)
         ref = variants[0][0]
         print(f"  initial map err {rows[ref]['hamming0']:.1f}")
         print(f"  paired vs {ref}: map err, disc strikes  (* = 95% CI excludes 0)")

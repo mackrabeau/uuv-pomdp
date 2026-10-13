@@ -32,7 +32,25 @@ void Config::validate() const {
         throw std::invalid_argument("safety_eval must be exact_root or marginal");
     if (shield_delta < 0 || shield_delta > 1) throw std::invalid_argument("shield_delta must be in [0,1]");
     if (particles < 1) throw std::invalid_argument("particles must be >= 1");
-    if ((2 * r + 1) * (2 * r + 1) > 64) throw std::invalid_argument("r too large for 64-bit offset mask");
+    {
+        int disk = 0;  // sensor offsets ||delta|| <= r must fit the 64-bit mask
+        for (int di = -r; di <= r; ++di)
+            for (int dj = -r; dj <= r; ++dj) disk += di * di + dj * dj <= r * r;
+        if (disk > 64) throw std::invalid_argument("r too large for the 64-bit offset mask (r <= 4)");
+    }
+    if (!world_q.empty()) {
+        if ((int)world_q.size() != L) throw std::invalid_argument("world_q must have L entries");
+        double s = 0;
+        for (double v : world_q) {
+            if (v < 0) throw std::invalid_argument("world_q must be nonnegative");
+            s += v;
+        }
+        if (std::abs(s - 1.0) > 1e-9) throw std::invalid_argument("world_q must sum to 1");
+    }
+    if (world_mines + std::max(0, world_objects) >= n * n || world_objects >= n * n)
+        throw std::invalid_argument("world_mines + world_objects must leave free cells");
+    if ((world_mines > 0 && L < 2) || (world_objects > 0 && L < 3))
+        throw std::invalid_argument("world counts need the matching labels (L)");
     if (rh_depth < 1 || rh_samples < 1) throw std::invalid_argument("rh_depth, rh_samples must be >= 1");
     if (mcts_sims < 1 || mcts_depth < 1 || rollout_depth < 0) throw std::invalid_argument("mcts_sims, mcts_depth must be >= 1, rollout_depth >= 0");
     if (threads < 1) throw std::invalid_argument("threads must be >= 1");
@@ -158,6 +176,41 @@ int Model::tau(int pos, int a) const {
 std::vector<int8_t> Model::sample_map(Rng& rng) const {
     std::vector<int8_t> m(num_cells);
     for (auto& v : m) v = (int8_t)rng.categorical(prior_.data(), L);
+    return m;
+}
+
+std::vector<int8_t> Model::sample_world(Rng& rng) const {
+    const Config& c = cfg_;
+    const bool safe = c.safe_launch && L > 1;
+    if (c.world_mines >= 0 || c.world_objects >= 0) {
+        // count mode: exactly k mines and m objects, uniformly placed (mines
+        // never on the launch cell when safe_launch)
+        std::vector<int8_t> m(num_cells, 0);
+        std::vector<int> free;
+        for (int k = 0; k < num_cells; ++k)
+            if (!(safe && k == c.p0)) free.push_back(k);
+        auto place = [&](int count, int8_t label) {
+            for (int i = 0; i < count && !free.empty(); ++i) {
+                const int j = rng.below((int)free.size());
+                m[free[j]] = label;
+                free[j] = free.back();
+                free.pop_back();
+            }
+        };
+        place(std::max(0, c.world_mines), 1);
+        if (safe && std::max(0, c.world_objects) > 0) free.push_back(c.p0);  // objects may sit at launch
+        place(std::max(0, c.world_objects), 2);
+        return m;
+    }
+    const std::vector<double> w = c.world_q.empty() ? prior_ : c.world_q;
+    std::vector<int8_t> m(num_cells);
+    for (auto& v : m) v = (int8_t)rng.categorical(w.data(), L);
+    if (safe && m[c.p0] == 1) {
+        // redraw only the launch cell, from w restricted to non-mine labels
+        std::vector<double> nw = w;
+        nw[1] = 0.0;
+        m[c.p0] = (int8_t)rng.categorical(nw.data(), L);
+    }
     return m;
 }
 

@@ -38,6 +38,12 @@ struct RootInfo {
     std::vector<float> child_feat;  // 9 x C x n x n
 };
 
+// Safe path planner: cost-to-go to `target` from every cell over the belief
+// map (cell marginals, n^2 x L), 8-connected, entering cell k costs
+// 1 + path_risk_weight * P(hazard at k); cells with P(hazard) >= path_block
+// are impassable (infinite). Hazard = mine, plus object when objects block.
+std::vector<double> safe_distance_field(const Model& m, const std::vector<double>& cells, int target);
+
 class Policy {
 public:
     virtual ~Policy() = default;
@@ -47,6 +53,9 @@ public:
     virtual double cc_lambda() const { return 0.0; }
     virtual double cc_hat() const { return 0.0; }
     virtual const RootInfo* root_info() const { return nullptr; }
+    // per-action root scores of the last decision (rh only; diagnostics):
+    // q = safety + mean(info cost + beta * future), safe = safety part
+    virtual bool last_scores(double* /*q*/, double* /*safe*/) const { return false; }
     virtual void reset() {}
 };
 

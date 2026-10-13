@@ -43,6 +43,6 @@ def make_config(setup: str, overrides=(), **kw) -> "uuvsim.Config":
         k, v = kv.split("=", 1)
         if not hasattr(cfg, k):
             raise ValueError(f"unknown Config field: {k}")
-        setattr(cfg, k, [float(x) for x in v.split(",")] if k == "q" else parse_value(v))
+        setattr(cfg, k, [float(x) for x in v.split(",")] if k in ("q", "world_q") else parse_value(v))
     cfg.validate()
     return cfg

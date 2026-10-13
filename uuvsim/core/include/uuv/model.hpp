@@ -93,7 +93,8 @@ public:
     }
 
     // sampling the true system
-    std::vector<int8_t> sample_map(Rng& rng) const;
+    std::vector<int8_t> sample_map(Rng& rng) const;    // iid from the agent's prior q
+    std::vector<int8_t> sample_world(Rng& rng) const;  // the true map (world_* settings, safe_launch)
     int sample_next(int pos, int a, Rng& rng) const;
     Obs sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng) const;
 

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <deque>
 #include <limits>
+#include <queue>
 #include <stdexcept>
 #include <thread>
 
@@ -27,28 +28,6 @@ int argmin_ties(const double* q, int n, Rng& rng) {
 }
 
 // ----------------------------------------------------------------------
-
-// Shield for baselines without their own lookahead: keep the intended action
-// if allowed, else the allowed action whose intended cell is closest to the
-// intended one (ties: lower strike probability).
-int shield_action(const Model& m, const RootSafety& rs, int est, int intended) {
-    if (rs.allowed[intended]) return intended;
-    const int ti = m.row(m.tau(est, intended)), tj = m.col(m.tau(est, intended));
-    int best = -1;
-    for (int a = 0; a < Model::num_actions; ++a) {
-        if (!rs.allowed[a]) continue;
-        if (best < 0) {
-            best = a;
-            continue;
-        }
-        auto dist = [&](int x) {
-            const int q = m.tau(est, x);
-            return std::max(std::abs(m.row(q) - ti), std::abs(m.col(q) - tj));
-        };
-        if (dist(a) < dist(best) || (dist(a) == dist(best) && rs.pstrike[a] < rs.pstrike[best])) best = a;
-    }
-    return best;
-}
 
 class RandomPolicy final : public Policy {
 public:
@@ -86,13 +65,52 @@ public:
             wps_.push_back(m.cell(rows[li], b));
         }
     }
+    // Follows the lanes along safe paths: the next waypoint's cost-to-go
+    // field routes around likely mines; a blocked or unreachable waypoint is
+    // skipped. Among shield-allowed actions it takes the one that lowers the
+    // cost-to-go most ("stay" only if nothing better is allowed), so it can
+    // no longer park in front of a mine on its lane.
     int act(const Belief& b, Rng&) override {
         const auto& pos = b.pos_marginal();
+        const auto& cells = b.cell_marginals();
         const int est = int(std::max_element(pos.begin(), pos.end()) - pos.begin());
-        if (est == wps_[idx_]) idx_ = (idx_ + 1) % wps_.size();
-        const int a = step_toward(m_, est, wps_[idx_]);
-        if (m_.cfg().shield_delta <= 0) return a;
-        return shield_action(m_, root_safety(m_, b, to_factored(m_, b)), est, a);
+        const FactoredBelief fb = to_factored(m_, b);
+        const RootSafety rs = root_safety(m_, b, fb);
+        constexpr double inf = std::numeric_limits<double>::infinity();
+        for (size_t tries = 0; tries < wps_.size(); ++tries) {
+            if (est == wps_[idx_]) {
+                idx_ = (idx_ + 1) % wps_.size();
+                continue;
+            }
+            const std::vector<double> d = safe_distance_field(m_, cells, wps_[idx_]);
+            if (d[est] == inf) {  // waypoint blocked or cut off: skip it
+                idx_ = (idx_ + 1) % wps_.size();
+                continue;
+            }
+            const int straight = step_toward(m_, est, wps_[idx_]);
+            int best = -1;
+            for (int a = 0; a < Model::num_actions; ++a) {
+                if (!rs.allowed[a]) continue;
+                const double da = d[m_.tau(est, a)];
+                if (best < 0) {
+                    best = a;
+                    continue;
+                }
+                const double db = d[m_.tau(est, best)];
+                if (da < db - 1e-9) {
+                    best = a;
+                } else if (da < db + 1e-9 && best != straight) {  // tie: the lane's straight step, else lower risk
+                    if (a == straight || rs.pstrike[a] < rs.pstrike[best]) best = a;
+                }
+            }
+            if (best >= 0) return best;
+            break;
+        }
+        // nothing reachable: least risky action
+        int best = 0;
+        for (int a = 1; a < Model::num_actions; ++a)
+            if (rs.pstrike[a] < rs.pstrike[best]) best = a;
+        return best;
     }
     const char* name() const override { return "lawnmower"; }
     void reset() override { idx_ = 0; }
@@ -204,6 +222,11 @@ private:
             q[a] = safe[a] + acc / c.rh_samples;
         }
         for (int a = 0; a < A; ++a) q[a] = q[rep[a]];
+        if (root)
+            for (int a = 0; a < A; ++a) {
+                last_q_[a] = q[a];
+                last_safe_[a] = safe[rep[a]];
+            }
         const int a = argmin_ties(q, A, tie);
         if (best_a) *best_a = a;
         return q[a];
@@ -213,6 +236,13 @@ private:
     int depth_;
     const char* name_;
     std::shared_ptr<const Evaluator> eval_;
+    mutable double last_q_[Model::num_actions] = {}, last_safe_[Model::num_actions] = {};
+
+public:
+    bool last_scores(double* q, double* safe) const override {
+        for (int a = 0; a < Model::num_actions; ++a) q[a] = last_q_[a], safe[a] = last_safe_[a];
+        return true;
+    }
 };
 
 // ----------------------------------------------------------------------
@@ -533,6 +563,66 @@ RootSafety root_safety(const Model& m, const Belief& b, const FactoredBelief& fb
 FactoredBelief to_factored(const Model& m, const Belief& b) {
     if (auto f = dynamic_cast<const FactoredBelief*>(&b)) return *f;
     return FactoredBelief(m, b.pos_marginal(), b.cell_marginals());
+}
+
+std::vector<double> safe_distance_field(const Model& m, const std::vector<double>& cells, int target) {
+    const Config& c = m.cfg();
+    const int nc = m.num_cells, L = m.L;
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    auto hazard = [&](int k) {
+        double hz = L > 1 ? cells[k * L + 1] : 0.0;
+        if (c.objects_block && L > 2) hz += cells[k * L + 2];
+        return hz;
+    };
+    // risk counts only above the prior's baseline: every unscanned route
+    // carries that baseline, and the sensor scans cells before they are entered
+    const auto& q = m.prior();
+    double h0 = L > 1 ? q[1] : 0.0;
+    if (c.objects_block && L > 2) h0 += q[2];
+    // slip-aware entry risk: intending to enter k lands on k w.p. 1 - slip,
+    // else on a neighbour of k (paper eq. 4), so a cell next to a likely mine
+    // costs more too. Only real mine evidence (P >= path_block) blocks; the
+    // shield checks each executed step (unscanned cells are scanned first).
+    std::vector<double> h(nc);
+    for (int k = 0; k < nc; ++k) h[k] = hazard(k);
+    std::vector<double> enter(nc), d(nc, inf);
+    for (int k = 0; k < nc; ++k) {
+        double nb = 0;
+        int cnt = 0;
+        const int i = m.row(k), j = m.col(k);
+        for (int di = -1; di <= 1; ++di)
+            for (int dj = -1; dj <= 1; ++dj) {
+                const int ii = i + di, jj = j + dj;
+                if ((di || dj) && ii >= 0 && jj >= 0 && ii < m.n && jj < m.n) nb += h[m.cell(ii, jj)], ++cnt;
+            }
+        const double risk = (1.0 - c.slip) * h[k] + (cnt ? c.slip * nb / cnt : 0.0);
+        const bool blocked = h[k] >= c.path_block;
+        enter[k] = blocked ? inf : 1.0 + c.path_risk_weight * std::max(0.0, risk - h0);
+    }
+    if (enter[target] == inf) return d;
+    // reverse Dijkstra: d(k) = cost of the cells entered on the way to target
+    using QE = std::pair<double, int>;
+    std::priority_queue<QE, std::vector<QE>, std::greater<QE>> pq;
+    d[target] = 0.0;
+    pq.push({0.0, target});
+    while (!pq.empty()) {
+        const auto [dk, k] = pq.top();
+        pq.pop();
+        if (dk > d[k]) continue;
+        const int i = m.row(k), j = m.col(k);
+        for (int di = -1; di <= 1; ++di)
+            for (int dj = -1; dj <= 1; ++dj) {
+                if (!di && !dj) continue;
+                const int ii = i + di, jj = j + dj;
+                if (ii < 0 || jj < 0 || ii >= m.n || jj >= m.n) continue;
+                const int q = m.cell(ii, jj);
+                const double nd = dk + enter[k];  // q -> k enters k
+                if (enter[k] == inf || nd >= d[q]) continue;
+                d[q] = nd;
+                pq.push({nd, q});
+            }
+    }
+    return d;
 }
 
 int step_toward(const Model& m, int from, int to) {

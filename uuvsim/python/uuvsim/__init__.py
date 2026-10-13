@@ -22,10 +22,11 @@ from ._core import (  # noqa: F401
     net_forward_heads,
     policy_kinds,
     run_batch,
+    safe_distance_field,
 )
 
 METRICS = (
     "hamming", "msee_pos", "p_true_pos", "map_accuracy", "H_fact", "H_pos", "rao",
     "c_safe", "p_strike", "c_exp", "cost", "disc_cost", "mine_exposure", "obj_exposure", "mine_strikes", "obj_strikes", "mine_occupancy", "obj_occupancy",
-    "plan_ms", "filter_ms", "cc_lambda", "cc_hat",
+    "plan_ms", "filter_ms", "cc_lambda", "cc_hat", "mines_found", "false_mines", "mines_total",
 )

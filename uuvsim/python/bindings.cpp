@@ -54,6 +54,9 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["obj_occupancy"] = col([](const StepRecord& r) { return r.obj_occupancy; });
     d["plan_ms"] = col([](const StepRecord& r) { return r.plan_ms; });
     d["filter_ms"] = col([](const StepRecord& r) { return r.filter_ms; });
+    d["mines_found"] = col([](const StepRecord& r) { return r.mines_found; });
+    d["false_mines"] = col([](const StepRecord& r) { return r.false_mines; });
+    d["mines_total"] = col([](const StepRecord& r) { return r.mines_total; });
     d["cc_lambda"] = col([](const StepRecord& r) { return r.cc_lambda; });
     d["cc_hat"] = col([](const StepRecord& r) { return r.cc_hat; });
     return d;
@@ -117,6 +120,9 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("r", &Config::r)
         .def_readwrite("L", &Config::L)
         .def_readwrite("q", &Config::q)
+        .def_readwrite("world_q", &Config::world_q)
+        .def_readwrite("world_mines", &Config::world_mines)
+        .def_readwrite("world_objects", &Config::world_objects)
         .def_readwrite("slip", &Config::slip)
         .def_readwrite("eps", &Config::eps)
         .def_readwrite("p0", &Config::p0)
@@ -152,6 +158,8 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("cc_lambda0", &Config::cc_lambda0)
         .def_readwrite("cc_lambda_max", &Config::cc_lambda_max)
         .def_readwrite("record_root", &Config::record_root)
+        .def_readwrite("path_risk_weight", &Config::path_risk_weight)
+        .def_readwrite("path_block", &Config::path_block)
         .def_readwrite("rh_time_ms", &Config::rh_time_ms)
         .def_readwrite("rh_quiesce", &Config::rh_quiesce)
         .def_readwrite("rh_prune", &Config::rh_prune)
@@ -168,7 +176,8 @@ PYBIND11_MODULE(_core, mod) {
                                   "lambda_mine", "lambda_obj", "strike_mine", "strike_obj", "stay_no_slip", "objects_block", "safety_eval", "shield_delta", "beta", "horizon", "particles", "resample_threshold",
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
                                   "pw_k", "pw_alpha", "rollout_eps", "threads", "rh_time_ms", "rh_quiesce",
-                                  "rh_prune", "eval", "value_net", "boundary", "initial_scan", "safe_launch"})
+                                  "rh_prune", "eval", "value_net", "boundary", "initial_scan", "safe_launch", "world_q",
+                                  "world_mines", "world_objects", "mcts_cc", "cc_budget", "path_risk_weight", "path_block"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
             return d;
@@ -261,6 +270,12 @@ PYBIND11_MODULE(_core, mod) {
                 return pp.p->act(*b.b, pp.rng);
             })
         .def("reset", [](PyPlanner& pp) { pp.p->reset(); })
+        .def("last_scores", [](const PyPlanner& pp) -> py::object {
+                double q[Model::num_actions], s[Model::num_actions];
+                if (!pp.p->last_scores(q, s)) return py::none();
+                return py::make_tuple(std::vector<double>(q, q + Model::num_actions),
+                                      std::vector<double>(s, s + Model::num_actions));
+            }, "rh: per-action (total score, safety part) of the last act() (diagnostics)")
         .def_property_readonly("name", [](const PyPlanner& pp) { return std::string(pp.p->name()); });
 
     py::class_<Episode>(mod, "Episode")
@@ -282,6 +297,12 @@ PYBIND11_MODULE(_core, mod) {
         .def("cell_marginals",
              [](const Episode& e) { return grid(e.belief().cell_marginals(), e.model().n, e.model().L); })
         .def("log", [](const Episode& e) { return log_to_dict(e.log()); })
+        .def("last_scores", [](const Episode& e) -> py::object {
+                double q[Model::num_actions], sf[Model::num_actions];
+                if (!e.policy().last_scores(q, sf)) return py::none();
+                return py::make_tuple(std::vector<double>(q, q + Model::num_actions),
+                                      std::vector<double>(sf, sf + Model::num_actions));
+            }, "rh: per-action (total score, safety part) of the last decision (diagnostics)")
         .def("root_info",
              [](const Episode& e) -> py::object {
                  const RootInfo* ri = e.policy().root_info();
@@ -337,6 +358,16 @@ PYBIND11_MODULE(_core, mod) {
         py::arg("config"), py::arg("filter"), py::arg("policy"), py::arg("seeds"), py::arg("threads") = 1,
         "Run one episode per seed in parallel; returns a list of per-episode dicts of arrays.");
 
+    mod.def(
+        "safe_distance_field",
+        [](const Config& c, py::array_t<double, py::array::c_style | py::array::forcecast> cells, int target) {
+            Model m(c);
+            if (cells.size() != (py::ssize_t)m.num_cells * m.L) throw std::invalid_argument("cells must be (n, n, L)");
+            std::vector<double> v(cells.data(), cells.data() + cells.size());
+            return grid(safe_distance_field(m, v, target), m.n);
+        },
+        py::arg("config"), py::arg("cells"), py::arg("target"),
+        "Safe path planner cost-to-go to `target` from every cell (inf = unreachable).");
     mod.def("policy_kinds", &policy_kinds);
     mod.attr("FEATURE_CHANNELS") = kFeatureChannels;
     mod.def(

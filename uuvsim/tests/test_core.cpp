@@ -345,6 +345,8 @@ static void test_lawnmower_coverage() {
     c.known_position = true;
     c.slip = 0.0;
     c.horizon = 120;
+    c.path_block = 1.1;  // pure sweep: no risk-avoiding detours (tested below)
+    c.path_risk_weight = 0.0;
     Episode ep(c, "factored", "lawnmower", 1);
     ep.run();
     const auto& cells = ep.belief().cell_marginals();
@@ -352,6 +354,27 @@ static void test_lawnmower_coverage() {
     for (int k = 0; k < ep.model().num_cells; ++k)
         if (std::abs(cells[k * 3] - 1.0 / 3) < 1e-12) ++unseen;
     CHECK(unseen == 0, "%d cells never observed", unseen);
+
+    // with the shield on it must route around mines, not park in front of
+    // them. Slip off: with slip, delta=0.01 < slip/8 forbids every cell next
+    // to a known mine and the UUV waits to re-localise after each move
+    // (paper.md §5k), which is the model, not a routing failure.
+    Config d;
+    d.n = 20;
+    d.horizon = 200;
+    d.q = {0.9, 0.05, 0.05};
+    d.shield_delta = 0.01;
+    d.stay_no_slip = true;
+    d.slip = 0.0;
+    d.p0 = d.n * d.n / 2 + d.n / 2;
+    int still = 0, steps = 0;
+    for (uint64_t s = 0; s < 8; ++s) {
+        Episode e(d, "rbpf", "lawnmower", 100 + s);
+        e.run();
+        const auto& path = e.path();
+        for (size_t t = 1; t < path.size(); ++t) still += path[t] == path[t - 1], ++steps;
+    }
+    CHECK(still < steps / 3, "shielded lawnmower stood still %d of %d steps", still, steps);
 }
 
 // A hand-written 1-layer net (1x1 conv picking the entropy channel) must
