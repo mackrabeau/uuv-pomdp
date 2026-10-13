@@ -137,9 +137,13 @@ run per policy grouped as one experiment. `--set key=value` overrides any
 
 ```
 uuv_viz [--policy mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
-        [--seed 1] [--speed 8] [--n 30 --slip 0.2 --mcts_sims 1600 ...]
+  [--seed 1] [--speed 8] [--n 30 --slip 0.2 --q 0.95,0.025,0.025 ...]
         [--value_net models/value_best.bin --rh_depth 1]   # learned evaluator
 ```
+
+`--q` sets the per-cell prior as `empty,mine,object`. For example,
+`--q 0.95,0.025,0.025` gives about 10 mines and 10 objects on a 20x20
+grid on average. Omitting `--q` keeps the default uniform prior.
 
 | key | action |
 |---|---|

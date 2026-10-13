@@ -5,6 +5,8 @@
 
 /results
 
+/artifacts
+
 /.venv
 
 /__pycache__
