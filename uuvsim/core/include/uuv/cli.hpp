@@ -32,7 +32,7 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "slip") return D(c.slip);
     if (key == "eps") return D(c.eps);
     if (key == "p0") return I(c.p0);
-    if (key == "known_position") { c.known_position = (val == "1" || val s== "true"); return true; }
+    if (key == "known_position") { c.known_position = (val == "1" || val == "true"); return true; }
     if (key == "initial_scan") { c.initial_scan = (val == "1" || val == "true"); return true; }
     if (key == "safe_launch") { c.safe_launch = (val == "1" || val == "true"); return true; }
     if (key == "boundary") { c.boundary = val; return true; }
