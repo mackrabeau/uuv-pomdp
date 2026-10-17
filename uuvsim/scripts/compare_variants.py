@@ -102,8 +102,7 @@ def main():
         ref = variants[0][0]
         print(f"  initial map err {rows[ref]['hamming0']:.1f}")
         print(f"  paired vs {ref}: map err, disc strikes  (* = 95% CI excludes 0)")
-        mission = any(r["complete"] and max(r["complete"]) > 0 for r in rows.values()) or \
-            bool(make_config(args.setup, list(args.set), n=n).mission)
+        mission = any(make_config(args.setup, list(args.set) + over, n=n).mission for _, _, over in variants)
         for name, _, _ in variants[1:]:
             a = paired_diff(rows[name]["hamming"], rows[ref]["hamming"])
             b = paired_diff(rows[name]["disc_strikes"], rows[ref]["disc_strikes"])

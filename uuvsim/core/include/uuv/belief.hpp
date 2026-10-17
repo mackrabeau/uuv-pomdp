@@ -72,8 +72,7 @@ double log_clear(const Model& m, const std::vector<double>& cells);
 double objective_potential(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells);
 
 // ---- safety cost c_safe(pi, u) (paper eq. 20 + strike term) + effort ----
-// on the marginals (approximation: position and map independent)
-double safety_cost(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells, int a);
+// (FactoredBelief::safety is the marginal approximation)
 // on the joint belief (exact for ExactBelief, per-particle for RBPFBelief)
 double safety_cost_joint(const Model& m, const Belief& b, int a);
 // P(the cell reached after action a holds a mine), on the joint belief
@@ -97,7 +96,6 @@ public:
     double info(InfoMeasure im) const;
     double potential() const;                 // objective_potential, incrementally cached
     double log_clear() const { return sumC_; }
-    double pos_entropy() const;
     double cell_entropy(int k) const { return H_[k]; }
     const std::vector<int>& support() const { return support_; }
     int map_position() const;                 // argmax of the position marginal

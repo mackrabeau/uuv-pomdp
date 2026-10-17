@@ -1,0 +1,205 @@
+// Destination planner ("dest", paper.md P13). Candidate options:
+//   * every single action,
+//   * in a mission: go home, the nearest area cells still to clear (spread
+//     >= r apart), and the area's sweep lanes from the current lane on,
+//   * frontiers: the nearest unexplored cells outside the area.
+// Each option is scored by rollouts over a common window of dest_horizon
+// steps (common random numbers across options): follow the option's
+// waypoints along safe paths, then the default behaviour (base_action).
+// The first action of the cheapest option is executed; replanned every step.
+
+#include <algorithm>
+
+#include "planner_util.hpp"
+
+namespace uuv {
+
+namespace {
+
+class DestinationPolicy final : public Policy {
+public:
+    explicit DestinationPolicy(const Model& m) : m_(m), h0_(prior_entropy(m)) {
+        if (m.mission() && !m.area_cells().empty()) {
+            deficit_ = -std::log(m.cfg().clear_target) / (double)m.area_cells().size();
+            sweep_ = lane_waypoints(m, m.area_r0(), m.area_r1(), m.area_c0(), m.area_c1());
+        }
+    }
+    void reset() override { sweep_idx_ = 0; }
+
+    int act(const Belief& b, Rng& rng) override {
+        const Config& c = m_.cfg();
+        constexpr double inf = std::numeric_limits<double>::infinity();
+        const FactoredBelief fb = to_factored(m_, b);
+        const RootSafety rs = root_safety(m_, b, fb);
+        const int est = fb.map_position();
+        const auto& cells = fb.cell_marginals();
+
+        struct Cand {
+            int first = -1;                           // first action
+            std::vector<int> targets;                 // waypoints in order (empty: a single move)
+            std::vector<std::vector<double>> fields;  // safe cost-to-go to each waypoint
+        };
+        std::vector<Cand> cands;
+        for (int a = 0; a < m_.active_actions(); ++a) cands.push_back({a, {}, {}});
+
+        // a route of waypoints; the first step is the allowed action that
+        // lowers the cost-to-go to the first waypoint most
+        auto add_route = [&](const std::vector<int>& route) {
+            Cand cd;
+            for (int t : route) {
+                if (t < 0 || (cd.targets.empty() && t == est)) continue;
+                std::vector<double> f = safe_distance_field(m_, cells, t);
+                if (f[est] == inf && cd.targets.empty()) continue;  // skip unreachable leading waypoints
+                cd.targets.push_back(t);
+                cd.fields.push_back(std::move(f));
+            }
+            if (cd.targets.empty()) return;
+            const std::vector<double>& d = cd.fields[0];
+            for (int a = 0; a < Model::num_actions; ++a) {
+                if (!rs.allowed[a] || d[m_.tau(est, a)] == inf) continue;
+                if (cd.first < 0 || d[m_.tau(est, a)] < d[m_.tau(est, cd.first)]) cd.first = a;
+            }
+            if (cd.first >= 0) cands.push_back(std::move(cd));
+        };
+        // up to k cells of pool, nearest first, spaced >= r apart
+        auto spread = [&](const std::vector<int>& pool, int k) {
+            std::vector<int> sorted = pool, out;
+            std::sort(sorted.begin(), sorted.end(),
+                      [&](int x, int y) { return chebyshev(m_, est, x) < chebyshev(m_, est, y); });
+            for (int x : sorted) {
+                if ((int)out.size() >= k) break;
+                bool far = true;
+                for (int o : out) far &= chebyshev(m_, x, o) >= m_.r;
+                if (far) out.push_back(x);
+            }
+            return out;
+        };
+
+        if (m_.mission()) {
+            if (!m_.in_home(est)) add_route({nearest_cell(m_, est, m_.home_cells())});
+            std::vector<int> todo;
+            for (int k : m_.area_cells())
+                if (uncleared(fb, k)) todo.push_back(k);
+            for (int t : spread(todo, c.dest_area_targets)) add_route({t});
+            // sweep option: the area's lanes from the current lane end on
+            // (progress kept across steps; restarts after a full pass)
+            if (!todo.empty() && !sweep_.empty()) {
+                if (sweep_idx_ < sweep_.size() && est == sweep_[sweep_idx_]) ++sweep_idx_;
+                if (sweep_idx_ >= sweep_.size()) sweep_idx_ = 0;
+                add_route(std::vector<int>(sweep_.begin() + sweep_idx_, sweep_.end()));
+            }
+        }
+        if (c.dest_frontier_targets > 0) {
+            std::vector<int> fr;
+            for (int k = 0; k < m_.num_cells; ++k)
+                if (!m_.in_area(k) && fb.cell_entropy(k) >= 0.5 * h0_) fr.push_back(k);
+            for (int t : spread(fr, c.dest_frontier_targets)) add_route({t});
+        }
+
+        // score every candidate with common random numbers
+        const uint64_t seed = rng.next();
+        const double I0 = fb.potential();
+        int best = -1;
+        double bestq = inf;
+        for (size_t ci = 0; ci < cands.size(); ++ci) {
+            const Cand& cd = cands[ci];
+            if (!rs.allowed[cd.first]) continue;
+            double acc = 0;
+            for (int s = 0; s < c.dest_samples; ++s) {
+                Rng r(hash_seed(seed, s));
+                acc += rollout(fb, I0, cd.first, cd.targets, cd.fields, rs.safe[cd.first], r);
+            }
+            const double q = acc / c.dest_samples;
+            if (q < bestq) bestq = q, best = (int)ci;
+        }
+        return best >= 0 ? cands[best].first : least_risky(m_, rs);
+    }
+    const char* name() const override { return "dest"; }
+
+private:
+    // an area cell still to clear: not declared a mine, and its share of the
+    // clearance target (-log P_clear budget per cell) not yet reached
+    bool uncleared(const FactoredBelief& b, int k) const {
+        if (deficit_ <= 0) return false;
+        const double pm = b.cell_marginals()[k * m_.L + 1];
+        return pm < m_.cfg().declare_p && -std::log(std::max(1e-300, 1.0 - pm)) > deficit_;
+    }
+
+    // default behaviour inside rollouts: go home once cleared; else head for
+    // the nearest area cell still to clear; else the nearest unexplored cell
+    int base_action(const FactoredBelief& b) const {
+        const int est = b.map_position();
+        int target = -1, bd = std::numeric_limits<int>::max();
+        auto consider = [&](int k) {  // nearest cell other than est
+            const int d = chebyshev(m_, est, k);
+            if (d > 0 && d < bd) bd = d, target = k;
+        };
+        if (m_.mission()) {
+            if (area_cleared(b)) {
+                if (m_.in_home(est)) return m_.stay_action();
+                for (int h : m_.home_cells()) consider(h);
+                return step_toward(m_, est, target);
+            }
+            for (int k : m_.area_cells())
+                if (uncleared(b, k)) consider(k);
+            if (target >= 0) return step_toward(m_, est, target);
+        }
+        for (int k = 0; k < m_.num_cells; ++k)
+            if (b.cell_entropy(k) >= 0.5 * h0_) consider(k);
+        return target >= 0 ? step_toward(m_, est, target) : m_.stay_action();
+    }
+
+    // discounted cost of one rollout: first action, then the waypoints (down
+    // their cost-to-go fields), then base_action until the window ends or the
+    // mission is done
+    double rollout(FactoredBelief b, double I, int first, const std::vector<int>& targets,
+                   const std::vector<std::vector<double>>& fields, double first_safe, Rng& r) const {
+        const Config& c = m_.cfg();
+        double total = 0, disc = 1;
+        size_t k = 0;  // current waypoint; k == targets.size(): default behaviour
+        for (int step = 0; step < c.dest_horizon; ++step) {
+            int a = -1;
+            if (step == 0) {
+                a = first;
+            } else {
+                const int est = b.map_position();
+                while (k < targets.size() && est == targets[k]) ++k;
+                if (k < targets.size()) {
+                    const std::vector<double>& field = fields[k];
+                    a = m_.stay_action();
+                    double bd = field[est];
+                    for (int x = 0; x < Model::num_actions; ++x) {
+                        const double v = field[m_.tau(est, x)];
+                        if (v < bd) bd = v, a = x;
+                    }
+                    if (a == m_.stay_action()) k = targets.size(), a = -1;  // stuck: give up the route
+                }
+                if (a < 0) a = base_action(b);
+            }
+            const double cs = step == 0 ? first_safe : b.safety(a);
+            const Obs y = b.sample_observation(a, r);
+            b.update(a, y, r);
+            const double I2 = b.potential();
+            total += disc * (cs + (I2 - I));
+            I = I2;
+            if (mission_done(b)) {
+                total -= disc * c.mission_reward;
+                break;
+            }
+            disc *= c.beta;
+        }
+        return total;
+    }
+
+    const Model& m_;
+    double h0_;           // prior entropy per cell ("unexplored" threshold = h0_ / 2)
+    double deficit_ = 0;  // per-cell share of -log(clear_target)
+    std::vector<int> sweep_;
+    size_t sweep_idx_ = 0;
+};
+
+}  // namespace
+
+std::unique_ptr<Policy> make_dest_policy(const Model& m) { return std::make_unique<DestinationPolicy>(m); }
+
+}  // namespace uuv

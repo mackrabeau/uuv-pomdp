@@ -297,10 +297,4 @@ Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng,
     return o;
 }
 
-double Model::hazard_at(const std::vector<int8_t>& map, int pos) const {
-    double h = 0;
-    for (int k : prox_[pos]) h += lambda_[map[k]];
-    return h + strike_[map[pos]];
-}
-
 }  // namespace uuv

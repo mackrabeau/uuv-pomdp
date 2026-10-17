@@ -129,9 +129,6 @@ public:
     int sample_next(int pos, int a, Rng& rng) const;
     Obs sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor = 0) const;
 
-    // label at cell k is a hazard of weight lambda; sum over prox(p)
-    double hazard_at(const std::vector<int8_t>& map, int pos) const;
-
 private:
     Config cfg_;
     std::vector<double> prior_, home_prior_;

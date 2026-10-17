@@ -101,9 +101,6 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "cc_alpha") return D(c.cc_alpha);
     if (key == "cc_lambda0") return D(c.cc_lambda0);
     if (key == "cc_lambda_max") return D(c.cc_lambda_max);
-    if (key == "rh_time_ms") return I(c.rh_time_ms);
-    if (key == "rh_quiesce") return D(c.rh_quiesce);
-    if (key == "rh_prune") return D(c.rh_prune);
     if (key == "eval") { c.eval = val; return true; }
     if (key == "value_net") { c.value_net = val; c.eval = "net"; return true; }
     return false;

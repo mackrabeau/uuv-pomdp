@@ -159,12 +159,6 @@ struct Config {
     int dest_area_targets = 5;
     int dest_frontier_targets = 2;     // keep root statistics + one child per action (training data)
 
-    // ==== search extensions (receding horizon) ====
-    int rh_time_ms = 0;        // >0: iterative deepening until this budget
-    double rh_quiesce = 0.0;   // >0: extend a leaf one ply if H(pos) exceeds this
-    double rh_prune = 0.0;     // >0: below the root, skip actions whose expected
-                               //     safety cost exceeds the best by this margin
-
     // ==== leaf evaluation ====
     std::string eval = "none";  // none | net
     std::string value_net;      // weights file for eval = "net"

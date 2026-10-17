@@ -557,25 +557,6 @@ static void test_mission() {
     CHECK(L.c_term == -c.mission_reward, "terminal reward missing");
 }
 
-static void test_search_extensions() {
-    std::printf("search extensions run\n");
-    for (std::string ev : {"none"}) {
-        Config c;
-        c.n = 10;
-        c.horizon = 10;
-        c.eval = ev;
-        c.rh_quiesce = 0.1;
-        c.rh_prune = 1.0;
-        Episode a(c, "rbpf", "rh", 3);
-        a.run();
-        CHECK(a.log().back().hamming < a.log().front().hamming, "rh/%s learned nothing", ev.c_str());
-        c.rh_time_ms = 20;
-        Episode t(c, "rbpf", "rh", 3);
-        t.run();
-        CHECK(t.log().size() == 11, "time-budgeted rh did not finish");
-    }
-}
-
 int main() {
     test_model();
     test_known_position_agreement();
@@ -592,7 +573,6 @@ int main() {
     test_value_net_v2();
     test_cc_mcts();
     test_mission();
-    test_search_extensions();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

@@ -24,6 +24,10 @@ add_library(uuvcore STATIC
   core/src/model.cpp
   core/src/belief.cpp
   core/src/policy.cpp
+  core/src/baselines.cpp
+  core/src/receding_horizon.cpp
+  core/src/mcts.cpp
+  core/src/destination.cpp
   core/src/episode.cpp
   core/src/evaluator.cpp)
 target_include_directories(uuvcore PUBLIC core/include)

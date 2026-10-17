@@ -112,15 +112,6 @@ double objective_potential(const Model& m, const std::vector<double>& pos, const
     return v;
 }
 
-double safety_cost(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells, int a) {
-    double c = 0;
-    for (int p = 0; p < m.num_cells; ++p) {
-        if (pos[p] <= 0) continue;
-        for (const auto& t : m.trans(p, a)) c += pos[p] * t.prob * m.hazard(t.pos, cells.data());
-    }
-    return c + m.effort(a);
-}
-
 double Belief::expect_next(const Model& m, int a, const CellFn& f) const {
     const auto& pos = pos_marginal();
     const auto& cells = cell_marginals();
@@ -204,12 +195,6 @@ double FactoredBelief::potential() const {
     double v = c.lambda_exp * info(c.info);
     if (m_->mission()) v -= c.lambda_clear * sumC_;
     return v;
-}
-
-double FactoredBelief::pos_entropy() const {
-    double h = 0;
-    for (int p : support_) h -= xlogx(pos_[p]);
-    return h;
 }
 
 int FactoredBelief::map_position() const {

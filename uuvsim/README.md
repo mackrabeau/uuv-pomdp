@@ -11,6 +11,14 @@ scale past the legacy Python solver (n ≈ 3) to n = 20 and beyond.
 | `scripts/` | experiments: policy comparison, filter error, legacy validation |
 | `tests/` | `uuv_tests` (correctness), `uuv_bench` (timing / quick comparisons) |
 
+Inside `core/src/`: `model.cpp` (grid, motion, sensors, mission area),
+`belief.cpp` (exact, factored and particle filters; information and safety
+costs), `episode.cpp` (one run and its metrics), `evaluator.cpp` (value net).
+Planners have one file each: `baselines.cpp` (random, lawnmower),
+`receding_horizon.cpp` (greedy, rh), `mcts.cpp`, `destination.cpp` (dest).
+`policy.cpp` holds what they share (shield, safe paths, sweep lanes) and the
+factory that builds a planner from its name.
+
 ## What changed vs. the legacy code
 
 The legacy solver stores the joint belief over all L^(n²)·n² states and solves
@@ -37,15 +45,12 @@ a quantized belief-MDP offline. Both grow exponentially in n. Here:
   cheap to copy inside the search tree.
 * **Leaf evaluation** (`--eval none|net`). Where the search stops,
   the planners add V(π), an estimate of the optimal cost-to-go:
-  * `net`: a learned CNN trained by `scripts/train_value.py` (fitted value
-    iteration with n-step targets and 8-fold square-symmetry augmentation).
+  * `net`: a learned two-head CNN trained by `scripts/train_value_gpu.py`
+    (Monte Carlo warm start, then n-step TD, 8-fold square-symmetry
+    augmentation). Negative result so far: not better than rh depth 2.
     It is fully convolutional with a sum over cells, so one weights file
     serves every grid size.
-* **Search extensions for receding horizon:**
-  * actions that are identical at a wall are searched once
-  * `rh_prune`: drops clearly unsafe actions below the root
-  * `rh_quiesce`: extends a leaf one ply while the position belief is noisy
-  * `rh_time_ms`: iterative deepening under a time budget
+* Receding horizon searches actions that are identical at a wall only once.
 
 ## Build: Windows (Visual Studio 2022 or Build Tools with "Desktop development with C++")
 
@@ -84,9 +89,6 @@ python uuvsim/scripts/compare_filters.py                # approximation error vs
 python uuvsim/scripts/validate_legacy.py                # C++ exact == legacy Python filter (clip + water)
 python uuvsim/scripts/compare_exact_vi.py               # planners vs quantized exact VI (Thm 2.3), toy grid
 python uuvsim/scripts/safety_tradeoff.py --q 0.9 0.05 0.05   # strike cost vs strikes vs mapping
-pip install torch                                       # for the learned evaluator
-python uuvsim/scripts/train_value.py --wandb            # writes models/value_best.bin
-python uuvsim/scripts/policy_comparison.py --policies rh --set eval=net value_net=models/value_best.bin rh_depth=1
 ```
 
 ### Paper figures (track 1)

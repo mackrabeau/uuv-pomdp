@@ -184,9 +184,6 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("lambda_clear", &Config::lambda_clear)
         .def_readwrite("lambda_move", &Config::lambda_move)
         .def_readwrite("mission_reward", &Config::mission_reward)
-        .def_readwrite("rh_time_ms", &Config::rh_time_ms)
-        .def_readwrite("rh_quiesce", &Config::rh_quiesce)
-        .def_readwrite("rh_prune", &Config::rh_prune)
         .def_readwrite("eval", &Config::eval)
         .def_readwrite("value_net", &Config::value_net)
         .def_readwrite("boundary", &Config::boundary)
@@ -199,8 +196,7 @@ PYBIND11_MODULE(_core, mod) {
             for (const char* k : {"n", "r", "L", "q", "slip", "eps", "p0", "known_position", "d_min", "lambda_exp",
                                   "lambda_mine", "lambda_obj", "strike_mine", "strike_obj", "stay_no_slip", "objects_block", "safety_eval", "shield_delta", "beta", "horizon", "particles", "resample_threshold",
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
-                                  "pw_k", "pw_alpha", "rollout_eps", "threads", "rh_time_ms", "rh_quiesce",
-                                  "rh_prune", "eval", "value_net", "boundary", "initial_scan", "safe_launch", "world_q",
+                                  "pw_k", "pw_alpha", "rollout_eps", "threads", "eval", "value_net", "boundary", "initial_scan", "safe_launch", "world_q",
                                   "world_mines", "world_objects", "mcts_cc", "cc_budget", "path_risk_weight", "path_block",
                                   "mission", "home_size", "area_r0", "area_r1", "area_c0", "area_c1", "clear_target",
                                   "declare_p", "lambda_clear", "lambda_move", "mission_reward", "dest_horizon", "dest_samples",
