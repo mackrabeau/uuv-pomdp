@@ -8,6 +8,8 @@
     mission       sparse + clearance mission: start in a 3x3 home square (known
                   clear), clear the channel (rows n/2-2..n/2+1) to 95 %, return
                   home; effort 0.5 per move (paper.md §2g)
+    hunt          mission + "inspect" action: identification sensor, radius 1,
+                  99 % accurate (paper.md §2h)
 
 Extra overrides: --set KEY=VALUE (any uuvsim.Config field).
 """
@@ -24,6 +26,7 @@ SETUPS = {
     "sparse-block": {**COMMON, "q": [0.9, 0.05, 0.05], "objects_block": True},
     "uniform": {**COMMON, "q": []},
     "mission": {**COMMON, "q": [0.9, 0.05, 0.05], "mission": True, "lambda_move": 0.5},
+    "hunt": {**COMMON, "q": [0.9, 0.05, 0.05], "mission": True, "lambda_move": 0.5, "inspect": True},
 }
 
 

@@ -55,6 +55,15 @@ struct Config {
     double lambda_move = 0.0;     // effort: cost per move (not for "stay"); any mode
     double mission_reward = 200.0;  // reward (negative cost) on returning home cleared
 
+    // ==== hunting: identification sensor (paper.md §2h) ====
+    // inspect=true adds action 9 "inspect": hold position (no slip) for one
+    // step and read cells within Chebyshev radius id_radius with the
+    // identification sensor (correct label w.p. id_acc, errors split evenly)
+    // instead of the survey sonar. Off: the action set is the 9 moves.
+    bool inspect = false;
+    int id_radius = 1;
+    double id_acc = 0.99;
+
     // ==== true world (how the simulator draws the TRUE map) ====
     // The agent's prior is q. The true map can come from a different
     // distribution (a misspecified prior, e.g. agent uniform, world sparse):

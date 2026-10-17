@@ -26,6 +26,7 @@ struct Obs {
     std::vector<int8_t> y;  // reading per offset, -1 = no reading
     uint64_t mask = 0;      // bit o set iff offset o produced a reading
     int pos_hint = -1;      // true position (known_position mode only)
+    int sensor = 0;         // 0 survey sonar, 1 identification sensor (inspect)
 };
 
 class Model {
@@ -35,7 +36,14 @@ public:
     const Config& cfg() const { return cfg_; }
 
     int n, r, L, num_cells, obs_len;
-    static constexpr int num_actions = 9;
+    // actions 0..8: moves incl. "stay" (index 0); 9: "inspect" (cfg.inspect).
+    // Arrays are sized num_actions; with inspect off, action 9 is disabled
+    // (active_actions() == 9) and behaves as "stay" with the sonar.
+    static constexpr int num_actions = 10;
+    static constexpr int kInspect = 9;
+    int active_actions() const { return cfg_.inspect ? num_actions : num_actions - 1; }
+    bool action_enabled(int a) const { return a < active_actions(); }
+    int sensor_of(int a) const { return (a == kInspect && cfg_.inspect) ? 1 : 0; }
 
     const std::vector<Action>& actions() const { return actions_; }
     const std::vector<Offset>& offsets() const { return offsets_; }
@@ -49,8 +57,14 @@ public:
     bool in_area(int k) const { return !area_.empty() && area_[k]; }
     const std::vector<int>& area_cells() const { return area_list_; }
     const std::vector<int>& home_cells() const { return home_list_; }
+    int area_r0() const { return ar0_; }
+    int area_r1() const { return ar1_; }
+    int area_c0() const { return ac0_; }
+    int area_c1() const { return ac1_; }
     // effort cost of action a (lambda_move per move; "stay" is free)
-    double effort(int a) const { return a == stay_ ? 0.0 : cfg_.lambda_move; }
+    double effort(int a) const {
+        return (actions_[a].di == 0 && actions_[a].dj == 0) ? 0.0 : cfg_.lambda_move;
+    }
     int stay_action() const { return stay_; }
 
     int cell(int i, int j) const { return i * n + j; }
@@ -72,11 +86,16 @@ public:
 
     // in-bounds sensor offsets for a position, and the bitmask of offsets
     // that produce a reading (all offsets under boundary = "water")
-    const std::vector<FootEntry>& footprint(int pos) const { return foot_[pos]; }
-    uint64_t mask(int pos) const { return mask_[pos]; }
+    // offsets 0..sonar_len-1: survey sonar; sonar_len..obs_len-1:
+    // identification sensor (only when cfg.inspect)
+    const std::vector<FootEntry>& footprint(int pos, int sensor = 0) const {
+        return sensor ? foot_id_[pos] : foot_[pos];
+    }
+    uint64_t mask(int pos, int sensor = 0) const { return sensor ? mask_id_[pos] : mask_[pos]; }
+    int sonar_len = 0;
 
     // boundary = "water": offsets that fall outside the grid (known water)
-    const std::vector<int>& outside(int pos) const { return outside_[pos]; }
+    const std::vector<int>& outside(int pos, int sensor = 0) const { return sensor ? no_outside_ : outside_[pos]; }
     // prod over outside offsets of rho(y_o | water); 1 under "clip"
     double outside_likelihood(int pos, const Obs& y) const;
 
@@ -108,7 +127,7 @@ public:
     std::vector<int8_t> sample_map(Rng& rng) const;    // iid from the agent's prior q
     std::vector<int8_t> sample_world(Rng& rng) const;  // the true map (world_* settings, safe_launch)
     int sample_next(int pos, int a, Rng& rng) const;
-    Obs sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng) const;
+    Obs sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor = 0) const;
 
     // label at cell k is a hazard of weight lambda; sum over prox(p)
     double hazard_at(const std::vector<int8_t>& map, int pos) const;
@@ -119,6 +138,7 @@ private:
     std::vector<char> home_, area_;
     std::vector<int> home_list_, area_list_;
     int stay_ = 0;
+    int ar0_ = -1, ar1_ = -1, ac0_ = -1, ac1_ = -1;
     std::vector<Action> actions_;
     std::vector<Offset> offsets_;
     std::vector<double> rho_;
@@ -126,6 +146,9 @@ private:
     std::vector<std::vector<FootEntry>> foot_;
     std::vector<uint64_t> mask_;
     std::vector<std::vector<int>> outside_;
+    std::vector<std::vector<FootEntry>> foot_id_;
+    std::vector<uint64_t> mask_id_;
+    std::vector<int> no_outside_;
     std::vector<std::vector<int>> prox_;
     std::vector<double> lambda_, strike_;
 };

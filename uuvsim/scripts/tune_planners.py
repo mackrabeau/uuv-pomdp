@@ -16,6 +16,13 @@ are fixed by --set (e.g. --set shield_delta=0.01).
     python uuvsim/scripts/tune_planners.py --policy rh --budget 0.5
     python uuvsim/scripts/tune_planners.py --policy mcts --budget 0.5 --trials 24 --ms-budget 60
     python uuvsim/scripts/tune_planners.py --policy rh --q 1/3 --set stay_no_slip=true
+
+Clearance mission (--objective mission): rank by success rate, then median
+time to complete, among settings meeting the strike budget. The space
+"dest-mission" tunes the mission cost weights and the destination planner:
+
+    python uuvsim/scripts/tune_planners.py --policy dest --space dest-mission --setup hunt \
+        --objective mission --budget 0.1 --horizon 600 --episodes 16
 """
 
 from __future__ import annotations
@@ -33,6 +40,9 @@ import uuvsim
 from uuvsim.stats import mean_ci
 
 SPACES = {
+    "dest-mission": {"lambda_clear": [20.0, 50.0, 100.0], "lambda_exp": [1.0, 5.0],
+                     "lambda_move": [0.0, 0.5, 2.0], "mission_reward": [100.0, 200.0, 500.0],
+                     "dest_horizon": [30, 50]},
     "rh": {"rh_depth": [1, 2, 3], "rh_samples": [3, 6, 12]},
     "greedy": {"rh_samples": [3, 6, 12, 24]},
     "mcts": {"mcts_sims": [400, 800, 1600], "ucb_c": [0.3, 1.0, 3.0], "pw_k": [1.0, 2.0, 4.0],
@@ -56,7 +66,11 @@ def disc_strikes(log, beta):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--policy", default="rh", choices=list(SPACES))
+    ap.add_argument("--policy", default="rh", choices=["rh", "greedy", "mcts", "dest", "lawnmower"])
+    ap.add_argument("--space", default=None, help="search space name (default: the policy's own)")
+    ap.add_argument("--setup", default=None, help="named setup (uuvsim.setups); overrides --q")
+    ap.add_argument("--objective", default="map", choices=["map", "mission"],
+                    help="map: best map error; mission: best success rate, then median time to complete")
     ap.add_argument("--budget", type=float, required=True, help="D: max E[sum_t beta^t mine strikes]")
     ap.add_argument("--conservative", action="store_true", help="require the upper 95%% CI <= D, not the mean")
     ap.add_argument("--ms-budget", type=float, default=None, help="max planning ms per step (compute budget)")
@@ -78,7 +92,7 @@ def main():
 
     q = [float(Fraction(v)) for v in args.q]
     q = [] if len(q) == 1 else q
-    space = {**SPACES[args.policy], "particles": args.particles}
+    space = {**SPACES[args.space or args.policy], "particles": args.particles}
     keys = list(space)
     grid = list(itertools.product(*[space[k] for k in keys]))
     if args.trials and args.trials < len(grid):
@@ -88,8 +102,17 @@ def main():
     rows = []
     print(f"tuning {args.policy}: {len(grid)} settings x {args.episodes} episodes, budget D={args.budget}"
           f"{' (upper CI)' if args.conservative else ''}{f', <= {args.ms_budget} ms/step' if args.ms_budget else ''}\n")
+    from uuvsim.setups import SETUPS
+
+    def new_config(**kw):
+        if args.setup:
+            c = uuvsim.Config(**{**SETUPS[args.setup], **kw})
+        else:
+            c = uuvsim.Config(q=q, **kw)
+        return c
+
     for vals in grid:
-        cfg = uuvsim.Config(n=args.n, horizon=args.horizon, q=q)
+        cfg = new_config(n=args.n, horizon=args.horizon)
         for kv in args.set:
             k, v = kv.split("=", 1)
             setattr(cfg, k, parse_value(v))
@@ -98,7 +121,7 @@ def main():
             setattr(cfg, k, v)
         cfg.validate()
         if args.ms_cap > 0:
-            probe = uuvsim.Config(**{**{k: getattr(cfg, k) for k in ("n", "q", "particles")}, "horizon": 20})
+            probe = new_config(n=cfg.n, particles=cfg.particles, horizon=20)
             for k, v in setting.items():
                 setattr(probe, k, v)
             for kv in args.set:
@@ -117,24 +140,34 @@ def main():
         ms = float(np.mean([l["plan_ms"][1:].mean() for l in logs]))
         safe_val = ds[0] + ds[1] if args.conservative else ds[0]
         feasible = safe_val <= args.budget and (args.ms_budget is None or ms <= args.ms_budget)
+        success = float(np.mean([l["complete"][-1] for l in logs]))
+        t_done = [len(l["t"]) - 1 for l in logs if l["complete"][-1]]
+        t_med = float(np.median(t_done)) if t_done else float("inf")
         rows.append({"setting": setting, "disc_strikes": ds, "hamming": hm, "J": J, "plan_ms": ms,
-                     "feasible": feasible,
+                     "feasible": feasible, "success": success, "t_complete_median": t_med,
                      "mine_strikes": float(np.mean([l["mine_strikes"][-1] for l in logs])),
                      "obj_occupancy": float(np.mean([l["obj_occupancy"][-1] for l in logs]))})
         print(f"  {'OK ' if feasible else '-- '}{setting}  disc strikes {ds[0]:.3f}±{ds[1]:.3f}  "
-              f"map err {hm[0]:.1f}±{hm[1]:.1f}  J {J[0]:.1f}  {ms:.1f} ms")
+              f"map err {hm[0]:.1f}±{hm[1]:.1f}  J {J[0]:.1f}  {ms:.1f} ms"
+              + (f"  success {100 * success:.0f}%  median t {t_med:.0f}" if args.objective == "mission" else ""),
+              flush=True)
 
-    feas = sorted([r for r in rows if r["feasible"] and not r.get("skipped")], key=lambda r: (r["hamming"][0], r["J"][0]))
-    print("\nranking (feasible only): map error, then J as a secondary column")
-    print(f"{'#':>3}  {'map err':>12}  {'J':>9}  {'disc strikes':>13}  {'ms':>6}  setting")
+    if args.objective == "mission":
+        key = lambda r: (-r["success"], r["t_complete_median"], r["disc_strikes"][0])  # noqa: E731
+    else:
+        key = lambda r: (r["hamming"][0], r["J"][0])  # noqa: E731
+    feas = sorted([r for r in rows if r["feasible"] and not r.get("skipped")], key=key)
+    print("\nranking (feasible only): " + ("success rate, then median time to complete" if args.objective == "mission" else "map error, then J as a secondary column"))
+    print(f"{'#':>3}  {'success':>8} {'t med':>6}  {'map err':>12}  {'J':>9}  {'disc strikes':>13}  {'ms':>6}  setting")
     for i, r in enumerate(feas[:10]):
-        print(f"{i + 1:>3}  {r['hamming'][0]:>7.1f}±{r['hamming'][1]:<4.1f}  {r['J'][0]:>9.1f}  "
+        print(f"{i + 1:>3}  {100 * r['success']:>7.0f}% {r['t_complete_median']:>6.0f}  "
+              f"{r['hamming'][0]:>7.1f}±{r['hamming'][1]:<4.1f}  {r['J'][0]:>9.1f}  "
               f"{r['disc_strikes'][0]:>7.3f}±{r['disc_strikes'][1]:<5.3f}  {r['plan_ms']:>6.1f}  {r['setting']}")
     if not feas:
         print("  none: no setting meets the budget (lower the strike risk or relax D)")
 
-    qs = "uniform" if not q else "q" + "-".join(args.q)
-    out = os.path.join(args.out, f"tune_{args.policy}_n{args.n}_{qs}.json")
+    qs = args.setup or ("uniform" if not q else "q" + "-".join(args.q))
+    out = os.path.join(args.out, f"tune_{args.policy}_{args.space or args.policy}_n{args.n}_{qs}_{args.objective}.json")
     with open(out, "w") as fh:
         json.dump({"args": vars(args), "rows": rows, "best": feas[0] if feas else None}, fh, indent=1)
     print(f"\n  wrote {out}")

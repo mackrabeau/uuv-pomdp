@@ -36,7 +36,9 @@ void Config::validate() const {
         int disk = 0;  // sensor offsets ||delta|| <= r must fit the 64-bit mask
         for (int di = -r; di <= r; ++di)
             for (int dj = -r; dj <= r; ++dj) disk += di * di + dj * dj <= r * r;
-        if (disk > 64) throw std::invalid_argument("r too large for the 64-bit offset mask (r <= 4)");
+        const int idn = inspect ? (2 * id_radius + 1) * (2 * id_radius + 1) : 0;
+        if (disk + idn > 64)
+            throw std::invalid_argument("sonar disk + identification square exceed the 64-bit offset mask");
     }
     if (!world_q.empty()) {
         if ((int)world_q.size() != L) throw std::invalid_argument("world_q must have L entries");
@@ -58,6 +60,8 @@ void Config::validate() const {
     if (eval != "none" && eval != "net") throw std::invalid_argument("eval must be none or net");
     if (eval == "net" && value_net.empty()) throw std::invalid_argument("eval=net needs value_net");
     if (lambda_move < 0) throw std::invalid_argument("lambda_move must be >= 0");
+    if (inspect && (id_radius < 0 || id_acc <= 0 || id_acc > 1))
+        throw std::invalid_argument("id_radius >= 0, id_acc in (0,1]");
     if (dest_horizon < 1 || dest_samples < 1 || dest_area_targets < 0 || dest_frontier_targets < 0)
         throw std::invalid_argument("dest_horizon, dest_samples >= 1; dest targets >= 0");
     if (mission) {
@@ -87,6 +91,7 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
         area_.assign(num_cells, 0);
         const int r0 = cfg_.area_r0 >= 0 ? cfg_.area_r0 : n / 2 - 2, r1 = cfg_.area_r1 >= 0 ? cfg_.area_r1 : n / 2 + 1;
         const int c0 = cfg_.area_c0 >= 0 ? cfg_.area_c0 : 0, c1 = cfg_.area_c1 >= 0 ? cfg_.area_c1 : n - 1;
+        ar0_ = r0, ar1_ = r1, ac0_ = c0, ac1_ = c1;
         for (int k = 0; k < num_cells; ++k) {
             const int i = k / n, j = k % n;
             if (i < cfg_.home_size && j < cfg_.home_size) home_[k] = 1, home_list_.push_back(k);
@@ -96,19 +101,29 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
 
     for (int x : {0, 1, -1})
         for (int y : {0, 1, -1}) actions_.push_back({x, y});
+    actions_.push_back({0, 0});  // 9: inspect (holds position)
     stay_ = action_index(0, 0);
 
     // sensor offsets ||delta|| <= r, same order as the Python build_offsets()
     for (int di = -r; di <= r; ++di)
         for (int dj = -r; dj <= r; ++dj)
             if (di * di + dj * dj <= r * r) offsets_.push_back({di, dj, std::sqrt(double(di * di + dj * dj))});
+    sonar_len = (int)offsets_.size();
+    if (cfg_.inspect)  // identification sensor offsets: Chebyshev square of radius id_radius
+        for (int di = -cfg_.id_radius; di <= cfg_.id_radius; ++di)
+            for (int dj = -cfg_.id_radius; dj <= cfg_.id_radius; ++dj)
+                offsets_.push_back({di, dj, std::sqrt(double(di * di + dj * dj))});
     obs_len = (int)offsets_.size();
 
     // confusion model rho (paper Table 1); for L=2 the 3-vector is truncated
     // and renormalised, as in the Python code
     const double e = cfg_.eps;
     rho_.assign(obs_len * L * L, 0.0);
-    for (int o = 0; o < obs_len; ++o) {
+    for (int o = sonar_len; o < obs_len; ++o)  // identification sensor: uniform accuracy
+        for (int t = 0; t < L; ++t)
+            for (int l = 0; l < L; ++l)
+                rho_[(o * L + t) * L + l] = (l == t) ? cfg_.id_acc : (1.0 - cfg_.id_acc) / (L - 1);
+    for (int o = 0; o < sonar_len; ++o) {
         const double d = 1.0 - offsets_[o].dist / r;
         for (int t = 0; t < L; ++t) {
             double p[3];
@@ -136,9 +151,17 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
     outside_.resize(num_cells);
     mask_.assign(num_cells, 0);
     const bool water = cfg_.boundary == "water";
+    foot_id_.resize(num_cells);
+    mask_id_.assign(num_cells, 0);
     for (int k = 0; k < num_cells; ++k) {
         const int i = row(k), j = col(k);
-        for (int o = 0; o < obs_len; ++o) {
+        for (int o = sonar_len; o < obs_len; ++o) {  // identification sensor: in-grid cells only
+            const int ii = i + offsets_[o].di, jj = j + offsets_[o].dj;
+            if (ii < 0 || ii >= n || jj < 0 || jj >= n) continue;
+            foot_id_[k].push_back({o, cell(ii, jj)});
+            mask_id_[k] |= (uint64_t(1) << o);
+        }
+        for (int o = 0; o < sonar_len; ++o) {
             const int ii = i + offsets_[o].di, jj = j + offsets_[o].dj;
             if (ii < 0 || ii >= n || jj < 0 || jj >= n) {
                 if (water) {
@@ -164,7 +187,7 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
                 if (q != c) nb.push_back(q);
             }
             auto& t = trans_[p * num_actions + a];
-            const bool hold = cfg_.stay_no_slip && actions_[a].di == 0 && actions_[a].dj == 0;
+            const bool hold = actions_[a].di == 0 && actions_[a].dj == 0 && (cfg_.stay_no_slip || a == kInspect);
             if (nb.empty() || cfg_.slip == 0.0 || hold) {
                 t.push_back({c, 1.0});
                 continue;
@@ -255,19 +278,21 @@ int Model::sample_next(int pos, int a, Rng& rng) const {
 
 double Model::outside_likelihood(int pos, const Obs& y) const {
     double lik = 1.0;
-    for (int o : outside_[pos]) {
+    for (int o : outside(pos, y.sensor)) {
         const int rv = y.y[o];
         if (rv >= 0) lik *= rho(o, 0, rv);
     }
     return lik;
 }
 
-Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng) const {
+Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor) const {
     Obs o;
     o.y.assign(obs_len, -1);
-    o.mask = mask_[pos];
-    for (const auto& fe : foot_[pos]) o.y[fe.off] = (int8_t)rng.categorical(rho_row(fe.off, map[fe.cell]), L);
-    for (int off : outside_[pos]) o.y[off] = (int8_t)rng.categorical(rho_row(off, 0), L);
+    o.sensor = sensor;
+    o.mask = mask(pos, sensor);
+    for (const auto& fe : footprint(pos, sensor))
+        o.y[fe.off] = (int8_t)rng.categorical(rho_row(fe.off, map[fe.cell]), L);
+    for (int off : outside(pos, sensor)) o.y[off] = (int8_t)rng.categorical(rho_row(off, 0), L);
     if (cfg_.known_position) o.pos_hint = pos;
     return o;
 }

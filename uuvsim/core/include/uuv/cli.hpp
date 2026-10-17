@@ -38,6 +38,9 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
         return true;
     }
     if (key == "world_mines") return I(c.world_mines);
+    if (key == "inspect") { c.inspect = (val == "1" || val == "true"); return true; }
+    if (key == "id_radius") return I(c.id_radius);
+    if (key == "id_acc") return D(c.id_acc);
     if (key == "mission") { c.mission = (val == "1" || val == "true"); return true; }
     if (key == "home_size") return I(c.home_size);
     if (key == "area_r0") return I(c.area_r0);

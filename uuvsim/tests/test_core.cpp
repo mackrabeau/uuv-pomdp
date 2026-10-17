@@ -93,7 +93,7 @@ static void test_known_position_agreement() {
     auto map = m.sample_map(rng);
     int pos = c.p0;
     for (int t = 0; t < 25; ++t) {
-        const int a = rng.below(Model::num_actions);
+        const int a = rng.below(m.active_actions());
         pos = m.sample_next(pos, a, rng);
         Obs y = m.sample_observation(map, pos, rng);
         ex->update(a, y, frng);
@@ -103,6 +103,48 @@ static void test_known_position_agreement() {
         const double d2 = max_abs_diff(ex->cell_marginals(), pf->cell_marginals());
         const double d3 = max_abs_diff(ex->pos_marginal(), fa->pos_marginal());
         CHECK(d1 < 1e-9 && d2 < 1e-9 && d3 < 1e-12, "t=%d diffs %g %g %g", t, d1, d2, d3);
+    }
+}
+
+// Inspect action: the identification sensor reads the Chebyshev square with
+// accuracy id_acc; all filters agree under known position, and one inspect
+// identifies the neighbouring cells.
+static void test_inspect() {
+    std::printf("inspect action: identification sensor\n");
+    Config c = tiny(true);
+    c.inspect = true;
+    c.particles = 3;
+    Model m(c);
+    CHECK(m.active_actions() == 10 && m.sensor_of(Model::kInspect) == 1, "inspect must be action 9 with sensor 1");
+    CHECK(m.trans(c.p0, Model::kInspect).size() == 1, "inspect must hold position");
+    auto ex = make_belief("exact", m, c.p0);
+    auto fa = make_belief("factored", m, c.p0);
+    auto pf = make_belief("rbpf", m, c.p0);
+    Rng rng(3), frng(4);
+    auto map = m.sample_map(rng);
+    int pos = c.p0;
+    for (int t = 0; t < 25; ++t) {
+        const int a = (t % 3 == 2) ? Model::kInspect : rng.below(9);
+        pos = m.sample_next(pos, a, rng);
+        Obs y = m.sample_observation(map, pos, rng, m.sensor_of(a));
+        y.pos_hint = pos;
+        CHECK(y.mask == m.mask(pos, y.sensor), "mask must match the sensor");
+        ex->update(a, y, frng);
+        fa->update(a, y, frng);
+        pf->update(a, y, frng);
+        const double d1 = max_abs_diff(ex->cell_marginals(), fa->cell_marginals());
+        const double d2 = max_abs_diff(ex->cell_marginals(), pf->cell_marginals());
+        CHECK(d1 < 1e-9 && d2 < 1e-9, "inspect t=%d diffs %g %g", t, d1, d2);
+    }
+    // a fresh belief: one inspect identifies every cell of the square
+    FactoredBelief fb(m, c.p0);
+    Rng r2(5);
+    Obs y = m.sample_observation(map, c.p0, r2, 1);
+    y.pos_hint = c.p0;
+    fb.update(Model::kInspect, y, r2);
+    for (const auto& fe : m.footprint(c.p0, 1)) {
+        const double p = fb.cell_marginals()[fe.cell * m.L + map[fe.cell]];
+        CHECK(p > 0.9 || y.y[fe.off] != map[fe.cell], "cell %d: P(true label) %g after inspect", fe.cell, p);
     }
 }
 
@@ -120,7 +162,7 @@ static void test_rbpf_vs_exact() {
         auto map = m.sample_map(rng);
         int pos = c.p0;
         for (int t = 0; t < 15; ++t) {
-            const int a = rng.below(Model::num_actions);
+            const int a = rng.below(m.active_actions());
             pos = m.sample_next(pos, a, rng);
             Obs y = m.sample_observation(map, pos, rng);
             ex->update(a, y, frng);
@@ -159,7 +201,7 @@ static void test_open_water() {
             auto map = m.sample_map(rng);
             int pos = c.p0;
             for (int t = 0; t < 15; ++t) {
-                const int a = rng.below(Model::num_actions);
+                const int a = rng.below(m.active_actions());
                 pos = m.sample_next(pos, a, rng);
                 Obs y = m.sample_observation(map, pos, rng);
                 CHECK(bnd == "clip" || y.mask == (uint64_t(1) << m.obs_len) - 1, "water: every offset reads");
@@ -191,7 +233,7 @@ static void test_joint_safety() {
         auto map = m.sample_map(rng);
         int pos = c.p0;
         for (int t = 0; t < 15; ++t) {
-            const int a = rng.below(Model::num_actions);
+            const int a = rng.below(m.active_actions());
             pos = m.sample_next(pos, a, rng);
             Obs y = m.sample_observation(map, pos, rng);
             ex->update(a, y, frng);
@@ -296,7 +338,7 @@ static void test_objects_block() {
         auto map = m.sample_map(rng);
         int pos = e.p0;
         for (int t = 0; t < 12; ++t) {
-            const int a = rng.below(Model::num_actions);
+            const int a = rng.below(m.active_actions());
             const int att = m.sample_next(pos, a, rng);
             if (!(att != pos && map[att] == 2)) pos = att;
             Obs y = m.sample_observation(map, pos, rng);
@@ -537,6 +579,7 @@ static void test_search_extensions() {
 int main() {
     test_model();
     test_known_position_agreement();
+    test_inspect();
     test_rbpf_vs_exact();
     test_open_water();
     test_joint_safety();

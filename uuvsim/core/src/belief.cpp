@@ -236,9 +236,9 @@ double FactoredBelief::safety(int a) const {
 double FactoredBelief::likelihood(int q, const Obs& y, bool ignore_mask) const {
     const Model& m = *m_;
     if (y.pos_hint >= 0 && q != y.pos_hint) return 0.0;
-    if (!ignore_mask && m.mask(q) != y.mask) return 0.0;
+    if (!ignore_mask && m.mask(q, y.sensor) != y.mask) return 0.0;
     double lik = m.outside_likelihood(q, y);
-    for (const auto& fe : m.footprint(q)) {
+    for (const auto& fe : m.footprint(q, y.sensor)) {
         const int rv = y.y[fe.off];
         if (rv < 0) continue;
         const double* b = &cells_[fe.cell * m.L];
@@ -309,7 +309,7 @@ void FactoredBelief::update(int a, const Obs& y, Rng&) {
         for (int i = 0; i < ns; ++i) {
             const double wq = S.w[i] / Z;
             if (wq < kPrune) continue;
-            for (const auto& fe : m.footprint(S.supp[i])) {
+            for (const auto& fe : m.footprint(S.supp[i], y.sensor)) {
                 const int rv = y.y[fe.off];
                 if (rv < 0) continue;
                 const double* b = &cells_[fe.cell * L];
@@ -377,13 +377,14 @@ Obs FactoredBelief::sample_observation(int a, Rng& rng) const {
     if (m.blocks() && p2 != p && rng.uniform() < cells_[p2 * m.L + Model::kObject]) p2 = p;  // blocked
     Obs o;
     o.y.assign(m.obs_len, -1);
-    o.mask = m.mask(p2);
+    o.sensor = m.sensor_of(a);
+    o.mask = m.mask(p2, o.sensor);
     if (m.cfg().known_position) o.pos_hint = p2;
-    for (const auto& fe : m.footprint(p2)) {
+    for (const auto& fe : m.footprint(p2, o.sensor)) {
         const int l = rng.categorical(&cells_[fe.cell * m.L], m.L);
         o.y[fe.off] = (int8_t)rng.categorical(m.rho_row(fe.off, l), m.L);
     }
-    for (int off : m.outside(p2)) o.y[off] = (int8_t)rng.categorical(m.rho_row(off, 0), m.L);
+    for (int off : m.outside(p2, o.sensor)) o.y[off] = (int8_t)rng.categorical(m.rho_row(off, 0), m.L);
     return o;
 }
 
@@ -442,7 +443,7 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
     auto weigh = [&](bool ignore, std::vector<double>& out) {
         double Z = 0;
         for (int p = 0; p < nc; ++p) {
-            const bool ok = (y.pos_hint < 0 || p == y.pos_hint) && (ignore || m.mask(p) == y.mask);
+            const bool ok = (y.pos_hint < 0 || p == y.pos_hint) && (ignore || m.mask(p, y.sensor) == y.mask);
             const double out_lik = ok ? m.outside_likelihood(p, y) : 0.0;
             for (int id = 0; id < num_maps_; ++id) {
                 double& v = out[(size_t)id * nc + p];
@@ -453,7 +454,7 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
                 }
                 double lik = out_lik;
                 const int8_t* M = &maps_[(size_t)id * nc];
-                for (const auto& fe : m.footprint(p)) {
+                for (const auto& fe : m.footprint(p, y.sensor)) {
                     const int rv = y.y[fe.off];
                     if (rv < 0) continue;
                     lik *= m.rho(fe.off, M[fe.cell], rv);
@@ -536,10 +537,10 @@ RBPFBelief::RBPFBelief(const Model& m, int p0, int K) : m_(&m), K_(K) {
 double RBPFBelief::likelihood(int i, int q, const Obs& y, bool ignore_mask, int ocell, const double* ob) const {
     const Model& m = *m_;
     if (y.pos_hint >= 0 && q != y.pos_hint) return 0.0;
-    if (!ignore_mask && m.mask(q) != y.mask) return 0.0;
+    if (!ignore_mask && m.mask(q, y.sensor) != y.mask) return 0.0;
     const double* map = &maps_[(size_t)i * m.num_cells * m.L];
     double lik = m.outside_likelihood(q, y);
-    for (const auto& fe : m.footprint(q)) {
+    for (const auto& fe : m.footprint(q, y.sensor)) {
         const int rv = y.y[fe.off];
         if (rv < 0) continue;
         const double* b = (fe.cell == ocell) ? ob : &map[fe.cell * m.L];
@@ -657,7 +658,7 @@ void RBPFBelief::update(int a, const Obs& y, Rng& rng) {
             }
         }
         if (!use_obs) continue;
-        for (const auto& fe : m.footprint(q)) {
+        for (const auto& fe : m.footprint(q, y.sensor)) {
             const int rv = y.y[fe.off];
             if (rv < 0) continue;
             double* b = &map[fe.cell * L];

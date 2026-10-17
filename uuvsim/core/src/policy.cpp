@@ -33,7 +33,7 @@ class RandomPolicy final : public Policy {
 public:
     explicit RandomPolicy(const Model& m) : m_(m) {}
     int act(const Belief& b, Rng& rng) override {
-        if (m_.cfg().shield_delta <= 0) return rng.below(Model::num_actions);
+        if (m_.cfg().shield_delta <= 0) return rng.below(m_.active_actions());
         const RootSafety rs = root_safety(m_, b, to_factored(m_, b));
         int ok[Model::num_actions], n = 0;
         for (int a = 0; a < Model::num_actions; ++a)
@@ -48,22 +48,39 @@ private:
 
 // ----------------------------------------------------------------------
 
+}  // namespace
+
+std::vector<int> lane_waypoints(const Model& m, int r0, int r1, int c0, int c1) {
+    // boustrophedon lanes 2r apart (neighbouring swaths just overlap); a band
+    // no taller than one swath gets a single lane through its middle row
+    std::vector<int> rows, wps;
+    const int h = r1 - r0 + 1;
+    if (h <= 2 * m.r + 1) {
+        rows.push_back(r0 + (h - 1) / 2);
+    } else {
+        const int spacing = std::max(1, 2 * m.r);
+        for (int i = r0 + std::min(m.r, h - 1);; i += spacing) {
+            rows.push_back(std::min(i, r1));
+            if (i + m.r >= r1) break;
+        }
+    }
+    for (size_t li = 0; li < rows.size(); ++li) {
+        const int a = (li % 2 == 0) ? c0 : c1;
+        const int b = c0 + c1 - a;
+        wps.push_back(m.cell(rows[li], a));
+        wps.push_back(m.cell(rows[li], b));
+    }
+    return wps;
+}
+
+namespace {
+
 class LawnmowerPolicy final : public Policy {
 public:
+    // whole grid; in a mission only the clearance area, then home once cleared
     explicit LawnmowerPolicy(const Model& m) : m_(m) {
-        // lanes 2r apart so neighbouring sensor swaths just overlap
-        const int spacing = std::max(1, 2 * m.r);
-        std::vector<int> rows;
-        for (int i = std::min(m.r, m.n - 1);; i += spacing) {
-            rows.push_back(std::min(i, m.n - 1));
-            if (i + m.r >= m.n - 1) break;
-        }
-        for (size_t li = 0; li < rows.size(); ++li) {
-            const int a = (li % 2 == 0) ? 0 : m.n - 1;
-            const int b = m.n - 1 - a;
-            wps_.push_back(m.cell(rows[li], a));
-            wps_.push_back(m.cell(rows[li], b));
-        }
+        wps_ = m.mission() ? lane_waypoints(m, m.area_r0(), m.area_r1(), m.area_c0(), m.area_c1())
+                           : lane_waypoints(m, 0, m.n - 1, 0, m.n - 1);
     }
     // Follows the lanes along safe paths: the next waypoint's cost-to-go
     // field routes around likely mines; a blocked or unreachable waypoint is
@@ -77,6 +94,23 @@ public:
         const FactoredBelief fb = to_factored(m_, b);
         const RootSafety rs = root_safety(m_, b, fb);
         constexpr double inf = std::numeric_limits<double>::infinity();
+        if (m_.mission() && fb.log_clear() >= std::log(m_.cfg().clear_target)) {
+            // area cleared: return home along the safe path
+            if (m_.in_home(est)) return m_.stay_action();
+            int home = -1;
+            double hd = inf;
+            for (int h : m_.home_cells()) {
+                const double d = std::max(std::abs(m_.row(h) - m_.row(est)), std::abs(m_.col(h) - m_.col(est)));
+                if (d < hd) hd = d, home = h;
+            }
+            const std::vector<double> d = safe_distance_field(m_, cells, home);
+            int best = -1;
+            for (int a = 0; a < Model::num_actions; ++a) {
+                if (!rs.allowed[a] || d[m_.tau(est, a)] == inf) continue;
+                if (best < 0 || d[m_.tau(est, a)] < d[m_.tau(est, best)]) best = a;
+            }
+            if (best >= 0) return best;
+        }
         for (size_t tries = 0; tries < wps_.size(); ++tries) {
             if (est == wps_[idx_]) {
                 idx_ = (idx_ + 1) % wps_.size();
@@ -108,7 +142,7 @@ public:
         }
         // nothing reachable: least risky action
         int best = 0;
-        for (int a = 1; a < Model::num_actions; ++a)
+        for (int a = 1; a < m_.active_actions(); ++a)
             if (rs.pstrike[a] < rs.pstrike[best]) best = a;
         return best;
     }
@@ -145,9 +179,12 @@ public:
     explicit DestinationPolicy(const Model& m) : m_(m) {
         for (double q : m.prior())
             if (q > 0) h0_ -= q * std::log(q);
-        if (m.mission() && !m.area_cells().empty())
+        if (m.mission() && !m.area_cells().empty()) {
             deficit_ = -std::log(m.cfg().clear_target) / (double)m.area_cells().size();
+            sweep_ = lane_waypoints(m, m.area_r0(), m.area_r1(), m.area_c0(), m.area_c1());
+        }
     }
+    void reset() override { sweep_idx_ = 0; }
 
     int act(const Belief& b, Rng& rng) override {
         const Config& c = m_.cfg();
@@ -160,12 +197,12 @@ public:
         const int L = m_.L;
 
         struct Cand {
-            int first = -1;           // first action
-            int target = -1;          // -1: a single move, then the default behaviour
-            std::vector<double> field;  // safe cost-to-go to target
+            int first = -1;                         // first action
+            std::vector<int> targets;               // waypoints in order (empty: a single move)
+            std::vector<std::vector<double>> fields;  // safe cost-to-go to each waypoint
         };
         std::vector<Cand> cands;
-        for (int a = 0; a < A; ++a) cands.push_back({a, -1, {}});
+        for (int a = 0; a < m_.active_actions(); ++a) cands.push_back({a, {}, {}});
 
         auto first_step = [&](const std::vector<double>& d) {
             int best = -1;
@@ -177,15 +214,20 @@ public:
             }
             return best;
         };
-        auto add_target = [&](int t) {
-            if (t < 0 || t == est) return;
+        auto add_route = [&](const std::vector<int>& route) {
             Cand cd;
-            cd.target = t;
-            cd.field = safe_distance_field(m_, cells, t);
-            if (cd.field[est] == inf) return;
-            cd.first = first_step(cd.field);
+            for (int t : route) {
+                if (t < 0 || (cd.targets.empty() && t == est)) continue;
+                std::vector<double> f = safe_distance_field(m_, cells, t);
+                if (f[est] == inf && cd.targets.empty()) continue;  // skip unreachable leading waypoints
+                cd.targets.push_back(t);
+                cd.fields.push_back(std::move(f));
+            }
+            if (cd.targets.empty()) return;
+            cd.first = first_step(cd.fields[0]);
             if (cd.first >= 0) cands.push_back(std::move(cd));
         };
+        auto add_target = [&](int t) { add_route({t}); };
         // nearest cells (by Chebyshev distance) satisfying pred, spaced >= r apart
         auto spread = [&](const std::vector<int>& pool, int k) {
             std::vector<int> sorted = pool, out;
@@ -209,6 +251,13 @@ public:
             for (int k : m_.area_cells())
                 if (uncleared(&cells[k * L])) todo.push_back(k);
             for (int t : spread(todo, c.dest_area_targets)) add_target(t);
+            // sweep option: the area's lanes from the current lane end on
+            // (progress kept across steps; restarts after a full pass)
+            if (!todo.empty() && !sweep_.empty()) {
+                if (sweep_idx_ < sweep_.size() && est == sweep_[sweep_idx_]) ++sweep_idx_;
+                if (sweep_idx_ >= sweep_.size()) sweep_idx_ = 0;
+                add_route(std::vector<int>(sweep_.begin() + sweep_idx_, sweep_.end()));
+            }
         }
         if (c.dest_frontier_targets > 0) {
             std::vector<int> fr;
@@ -228,15 +277,15 @@ public:
             double acc = 0;
             for (int s = 0; s < c.dest_samples; ++s) {
                 Rng r(hash_seed(seed, s));
-                acc += rollout(fb, I0, cd.first, cd.target, cd.field, rs.safe[cd.first], r);
+                acc += rollout(fb, I0, cd.first, cd.targets, cd.fields, rs.safe[cd.first], r);
             }
             const double q = acc / c.dest_samples;
             if (q < bestq) bestq = q, best = (int)ci;
         }
-        last_target_ = best >= 0 ? cands[best].target : -1;
+        last_target_ = best >= 0 && !cands[best].targets.empty() ? cands[best].targets[0] : -1;
         if (best >= 0) return cands[best].first;
         int a0 = 0;  // nothing allowed scored: least risky
-        for (int a = 1; a < A; ++a)
+        for (int a = 1; a < m_.active_actions(); ++a)
             if (rs.pstrike[a] < rs.pstrike[a0]) a0 = a;
         return a0;
     }
@@ -275,31 +324,29 @@ private:
         return target >= 0 ? step_toward(m_, est, target) : m_.stay_action();
     }
 
-    double rollout(FactoredBelief b, double I, int first, int target, const std::vector<double>& field,
-                   double first_safe, Rng& r) const {
+    double rollout(FactoredBelief b, double I, int first, const std::vector<int>& targets,
+                   const std::vector<std::vector<double>>& fields, double first_safe, Rng& r) const {
         const Config& c = m_.cfg();
         double total = 0, disc = 1;
-        bool approach = target >= 0;
+        size_t k = 0;  // current waypoint; k == targets.size(): default behaviour
         for (int step = 0; step < c.dest_horizon; ++step) {
-            int a;
+            int a = -1;
             if (step == 0) {
                 a = first;
-            } else if (approach) {
+            } else {
                 const int est = b.map_position();
-                if (est == target) {
-                    approach = false;
-                    a = base_action(b);
-                } else {
+                while (k < targets.size() && est == targets[k]) ++k;
+                if (k < targets.size()) {
+                    const std::vector<double>& field = fields[k];
                     a = m_.stay_action();
                     double bd = field[est];
                     for (int x = 0; x < Model::num_actions; ++x) {
                         const double v = field[m_.tau(est, x)];
                         if (v < bd) bd = v, a = x;
                     }
-                    if (a == m_.stay_action()) approach = false, a = base_action(b);
+                    if (a == m_.stay_action()) k = targets.size(), a = -1;  // stuck: give up the route
                 }
-            } else {
-                a = base_action(b);
+                if (a < 0) a = base_action(b);
             }
             const double cs = step == 0 ? first_safe : b.safety(a);
             const Obs y = b.sample_observation(a, r);
@@ -319,6 +366,8 @@ private:
     const Model& m_;
     double h0_ = 0, deficit_ = 0;
     int last_target_ = -1;
+    std::vector<int> sweep_;
+    size_t sweep_idx_ = 0;
 };
 
 // ----------------------------------------------------------------------
@@ -379,7 +428,8 @@ private:
             rep[a] = a;
             for (int a2 = 0; a2 < a && rep[a] == a; ++a2) {
                 if (rep[a2] != a2) continue;
-                bool same = true;
+                bool same = m_.sensor_of(a) == m_.sensor_of(a2);
+                if (same)
                 for (int p : b.support())
                     if (m_.tau(p, a) != m_.tau(p, a2)) {
                         same = false;
@@ -423,7 +473,7 @@ private:
             }
             q[a] = safe[a] + acc / c.rh_samples;
         }
-        for (int a = 0; a < A; ++a) q[a] = q[rep[a]];
+        for (int a = 0; a < A; ++a) q[a] = m_.action_enabled(a) ? q[rep[a]] : std::numeric_limits<double>::infinity();
         if (root)
             for (int a = 0; a < A; ++a) {
                 last_q_[a] = q[a];
@@ -523,7 +573,7 @@ private:
         ANode act[Model::num_actions];
     };
 
-    bool ok(int a, bool root) const { return !root || !rs_ || rs_->allowed[a]; }
+    bool ok(int a, bool root) const { return m_.action_enabled(a) && (!root || !rs_ || rs_->allowed[a]); }
     double scal(const ANode& an) const { return an.QR + weight() * an.QC; }
 
     // greedy root action on the scalarised value (kappa = 0), shield-allowed
@@ -756,15 +806,16 @@ RootSafety root_safety(const Model& m, const Belief& b, const FactoredBelief& fb
     for (int a = 0; a < Model::num_actions; ++a) {
         rs.safe[a] = joint ? safety_cost_joint(m, b, a) : fb.safety(a);
         rs.pstrike[a] = strike_prob(m, joint ? b : static_cast<const Belief&>(fb), a);
-        pmin = std::min(pmin, rs.pstrike[a]);
+        if (m.action_enabled(a)) pmin = std::min(pmin, rs.pstrike[a]);
     }
     bool any = false;
     for (int a = 0; a < Model::num_actions; ++a) {
-        rs.allowed[a] = c.shield_delta <= 0 || rs.pstrike[a] <= c.shield_delta;
+        rs.allowed[a] = m.action_enabled(a) && (c.shield_delta <= 0 || rs.pstrike[a] <= c.shield_delta);
         any |= rs.allowed[a];
     }
     if (!any)  // nothing meets the bound: allow only the least risky action(s)
-        for (int a = 0; a < Model::num_actions; ++a) rs.allowed[a] = rs.pstrike[a] <= pmin + 1e-12;
+        for (int a = 0; a < Model::num_actions; ++a)
+            rs.allowed[a] = m.action_enabled(a) && rs.pstrike[a] <= pmin + 1e-12;
     return rs;
 }
 
@@ -840,7 +891,7 @@ int step_toward(const Model& m, int from, int to) {
 }
 
 int frontier_action(const FactoredBelief& b, double eps, Rng& rng) {
-    if (rng.uniform() < eps) return rng.below(Model::num_actions);
+    if (rng.uniform() < eps) return rng.below(b.model().active_actions());
     const Model& m = b.model();
     const int est = b.map_position();
     // "unexplored" = entropy at least half the prior's. (Was 0.5 log L, which
@@ -864,7 +915,7 @@ int frontier_action(const FactoredBelief& b, double eps, Rng& rng) {
             best = k;
         }
     }
-    if (best < 0) return rng.below(Model::num_actions);
+    if (best < 0) return rng.below(m.active_actions());
     // among the moves that get closer to the target, take the safest
     int pick = step_toward(m, est, best);
     double pick_c = b.safety(pick);

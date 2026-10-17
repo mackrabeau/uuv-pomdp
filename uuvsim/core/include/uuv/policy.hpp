@@ -31,11 +31,11 @@ namespace uuv {
 struct RootInfo {
     int chosen = -1;
     double lambda = 0;
-    int N[9] = {};
-    double QR[9] = {}, QC[9] = {}, cR[9] = {}, cC[9] = {};
-    bool has_child[9] = {};
-    double child_cR[9] = {};      // immediate R cost of that sampled child (cR + info term)
-    std::vector<float> child_feat;  // 9 x C x n x n
+    int N[Model::num_actions] = {};
+    double QR[Model::num_actions] = {}, QC[Model::num_actions] = {}, cR[Model::num_actions] = {}, cC[Model::num_actions] = {};
+    bool has_child[Model::num_actions] = {};
+    double child_cR[Model::num_actions] = {};      // immediate R cost of that sampled child (cR + info term)
+    std::vector<float> child_feat;  // num_actions x C x n x n
 };
 
 // Safe path planner: cost-to-go to `target` from every cell over the belief
@@ -43,6 +43,8 @@ struct RootInfo {
 // 1 + path_risk_weight * P(hazard at k); cells with P(hazard) >= path_block
 // are impassable (infinite). Hazard = mine, plus object when objects block.
 std::vector<double> safe_distance_field(const Model& m, const std::vector<double>& cells, int target);
+// boustrophedon lane-end waypoints covering rows r0..r1, columns c0..c1
+std::vector<int> lane_waypoints(const Model& m, int r0, int r1, int c0, int c1);
 
 class Policy {
 public:

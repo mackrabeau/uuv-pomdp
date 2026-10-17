@@ -60,7 +60,7 @@ void Episode::step() {
     const int attempt = model_.sample_next(pos_, a, env);
     collided_ = model_.blocks() && attempt != pos_ && map_[attempt] == Model::kObject;
     if (!collided_) pos_ = attempt;
-    last_obs_ = model_.sample_observation(map_, pos_, env);
+    last_obs_ = model_.sample_observation(map_, pos_, env, model_.sensor_of(a));
 
     t0 = std::chrono::steady_clock::now();
     belief_->update(a, last_obs_, filter_rng_);

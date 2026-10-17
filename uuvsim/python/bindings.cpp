@@ -170,6 +170,9 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("dest_samples", &Config::dest_samples)
         .def_readwrite("dest_area_targets", &Config::dest_area_targets)
         .def_readwrite("dest_frontier_targets", &Config::dest_frontier_targets)
+        .def_readwrite("inspect", &Config::inspect)
+        .def_readwrite("id_radius", &Config::id_radius)
+        .def_readwrite("id_acc", &Config::id_acc)
         .def_readwrite("mission", &Config::mission)
         .def_readwrite("home_size", &Config::home_size)
         .def_readwrite("area_r0", &Config::area_r0)
@@ -201,7 +204,7 @@ PYBIND11_MODULE(_core, mod) {
                                   "world_mines", "world_objects", "mcts_cc", "cc_budget", "path_risk_weight", "path_block",
                                   "mission", "home_size", "area_r0", "area_r1", "area_c0", "area_c1", "clear_target",
                                   "declare_p", "lambda_clear", "lambda_move", "mission_reward", "dest_horizon", "dest_samples",
-                                  "dest_area_targets", "dest_frontier_targets"})
+                                  "dest_area_targets", "dest_frontier_targets", "inspect", "id_radius", "id_acc"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
             return d;
@@ -220,8 +223,9 @@ PYBIND11_MODULE(_core, mod) {
         .def_readonly("num_cells", &Model::num_cells)
         .def_readonly("obs_len", &Model::obs_len)
         .def_property_readonly("actions", [](const Model& m) {
+            // enabled actions only (index 9 "inspect" when cfg.inspect)
             std::vector<std::pair<int, int>> v;
-            for (auto& a : m.actions()) v.emplace_back(a.di, a.dj);
+            for (int i = 0; i < m.active_actions(); ++i) v.emplace_back(m.actions()[i].di, m.actions()[i].dj);
             return v;
         })
         .def_property_readonly("offsets", [](const Model& m) {
@@ -240,15 +244,16 @@ PYBIND11_MODULE(_core, mod) {
             Rng r(seed);
             return m.sample_next(pos, a, r);
         })
+        .def_property_readonly("active_actions", &Model::active_actions)
         .def("sample_observation", [](const Model& m, py::array_t<int8_t, py::array::c_style | py::array::forcecast> map,
-                                      int pos, uint64_t seed) {
+                                      int pos, uint64_t seed, int sensor) {
             std::vector<int8_t> mv(map.data(), map.data() + m.num_cells);
             Rng r(seed);
-            Obs o = m.sample_observation(mv, pos, r);
+            Obs o = m.sample_observation(mv, pos, r, sensor);
             py::array_t<int8_t> a(m.obs_len);
             std::copy(o.y.begin(), o.y.end(), a.mutable_data());
             return a;
-        });
+        }, py::arg("map"), py::arg("pos"), py::arg("seed") = 0, py::arg("sensor") = 0);
 
     py::class_<PyBelief>(mod, "Belief")
         .def(py::init([](std::shared_ptr<Model> m, const std::string& kind, int p0, uint64_t seed) {
@@ -262,7 +267,9 @@ PYBIND11_MODULE(_core, mod) {
              "kind: 'exact' | 'factored' | 'rbpf'")
         .def("update",
              [](PyBelief& pb, int a, py::array_t<int8_t, py::array::c_style | py::array::forcecast> y, int pos_hint) {
-                 pb.b->update(a, make_obs(*pb.model, y, pos_hint), pb.rng);
+                 Obs o = make_obs(*pb.model, y, pos_hint);
+                 o.sensor = pb.model->sensor_of(a);  // the inspect action reads the identification sensor
+                 pb.b->update(a, o, pb.rng);
              },
              py::arg("action"), py::arg("y"), py::arg("pos_hint") = -1)
         .def("pos_marginal", [](const PyBelief& pb) { return grid(pb.b->pos_marginal(), pb.model->n); })
