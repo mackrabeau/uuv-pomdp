@@ -31,6 +31,7 @@ import os
 import subprocess
 import sys
 import time
+import traceback
 
 import numpy as np
 
@@ -129,8 +130,10 @@ def save(fig, out, name, layout=True):
 def errbar(ax, x, vals, color, label=None, marker="o", scale=1.0, lo=0.0, hi=None):
     """Mean with a 95 % CI bar, clipped to the metric's range [lo, hi]."""
     m, h = mean_ci(np.asarray(vals, float) * scale)
-    low = max(lo, m - h) if lo is not None else m - h
-    high = min(hi, m + h) if hi is not None else m + h
+    # min/max with m: a mean that rounds just outside the range (e.g. an
+    # entropy of -1e-17) must not give a negative bar length
+    low = min(m, max(lo, m - h)) if lo is not None else m - h
+    high = max(m, min(hi, m + h)) if hi is not None else m + h
     ax.errorbar([x], [m], yerr=[[m - low], [high - m]], fmt=marker, ms=6, color=color, ecolor=color, elinewidth=1.5, capsize=3,
                 label=label, zorder=3)
     return m
@@ -375,7 +378,12 @@ def main():
                 continue
             f7(args, args.out, md, raw["f5"])
             continue
-        res = globals()[f](args, args.out, md)
+        try:
+            res = globals()[f](args, args.out, md)
+        except Exception:  # keep going: one broken figure must not cost the night
+            traceback.print_exc()
+            md.append(f"## {f}: FAILED (see console), rerun with --only {f}\n")
+            continue
         if res is not None:
             raw[f] = res
         with open(os.path.join(args.out, "raw.json"), "w") as fh:
