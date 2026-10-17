@@ -102,11 +102,17 @@ def main():
         ref = variants[0][0]
         print(f"  initial map err {rows[ref]['hamming0']:.1f}")
         print(f"  paired vs {ref}: map err, disc strikes  (* = 95% CI excludes 0)")
+        mission = any(r["complete"] and max(r["complete"]) > 0 for r in rows.values()) or \
+            bool(make_config(args.setup, list(args.set), n=n).mission)
         for name, _, _ in variants[1:]:
             a = paired_diff(rows[name]["hamming"], rows[ref]["hamming"])
             b = paired_diff(rows[name]["disc_strikes"], rows[ref]["disc_strikes"])
-            print(f"    {name:<14} {a['diff']:+7.1f} ±{a['ci']:<5.1f}{'*' if a['significant'] else ' '}"
-                  f"  {b['diff']:+7.3f} ±{b['ci']:<6.3f}{'*' if b['significant'] else ' '}")
+            line = (f"    {name:<14} {a['diff']:+7.1f} ±{a['ci']:<5.1f}{'*' if a['significant'] else ' '}"
+                    f"  {b['diff']:+7.3f} ±{b['ci']:<6.3f}{'*' if b['significant'] else ' '}")
+            if mission:  # paired difference in mission success (percentage points)
+                c = paired_diff(rows[name]["complete"], rows[ref]["complete"])
+                line += f"  success {100 * c['diff']:+5.1f} ±{100 * c['ci']:<4.1f}pp{'*' if c['significant'] else ' '}"
+            print(line)
         res[n] = {"T": T, "rows": rows}
 
     out = os.path.join(args.out, f"variants_{args.setup}_n{'-'.join(map(str, args.sizes))}.json")

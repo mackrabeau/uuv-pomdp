@@ -43,6 +43,10 @@ SPACES = {
     "dest-mission": {"lambda_clear": [20.0, 50.0, 100.0], "lambda_exp": [1.0, 5.0],
                      "lambda_move": [0.0, 0.5, 2.0], "mission_reward": [100.0, 200.0, 500.0],
                      "dest_horizon": [30, 50]},
+    # beyond the edges of dest-mission (paper.md §5q): 3 x 2 x 2 x 2 = 24 x lambda_exp fixed 5
+    "dest-mission-wide": {"lambda_clear": [100.0, 200.0, 400.0], "lambda_exp": [5.0],
+                          "lambda_move": [0.0, 0.5], "mission_reward": [500.0, 1000.0],
+                          "dest_horizon": [50, 80]},
     "rh": {"rh_depth": [1, 2, 3], "rh_samples": [3, 6, 12]},
     "greedy": {"rh_samples": [3, 6, 12, 24]},
     "mcts": {"mcts_sims": [400, 800, 1600], "ucb_c": [0.3, 1.0, 3.0], "pw_k": [1.0, 2.0, 4.0],
