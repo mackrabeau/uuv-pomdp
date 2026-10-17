@@ -1,9 +1,10 @@
 """Named experiment setups (--setup) shared by the training / diagnostic scripts.
 
     sparse        (default, agreed for value learning) iid prior q=(0.9,.05,.05),
-                  objects passable, stay without slip, Shannon info, shield 0.01
+                  objects passable, stay without slip, Shannon info, r=3, shield 0.02
+                  (shield above slip/8 = 0.0125, paper.md §5k; r=3 from §5l)
     sparse-block  same, objects block motion
-    uniform       uniform prior q=1/3 (paper's convergence theorems), shield 0.01
+    uniform       uniform prior q=1/3 (paper's convergence theorems), same otherwise
 
 Extra overrides: --set KEY=VALUE (any uuvsim.Config field).
 """
@@ -12,8 +13,8 @@ from __future__ import annotations
 
 import uuvsim
 
-COMMON = {"r": 2, "slip": 0.1, "stay_no_slip": True, "info": uuvsim.InfoMeasure.Shannon,
-          "shield_delta": 0.01, "objects_block": False}
+COMMON = {"r": 3, "slip": 0.1, "stay_no_slip": True, "info": uuvsim.InfoMeasure.Shannon,
+          "shield_delta": 0.02, "objects_block": False}
 
 SETUPS = {
     "sparse": {**COMMON, "q": [0.9, 0.05, 0.05]},

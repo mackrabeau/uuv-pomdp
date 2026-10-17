@@ -204,7 +204,7 @@ on the same seeds, so they face the same maps and noise
 
 ## Parameters
 
-Defaults live in `core/include/uuv/config.hpp`: n=20, r=2, L=3, uniform prior,
+Defaults live in `core/include/uuv/config.hpp`: n=20, r=3, L=3, uniform prior,
 ζ=0.1, ε=0.01, cost weights from the legacy `config.py`, β=0.98, T=200,
 K=200 particles. Everything is overridable from Python, the viewer and the
 bench.

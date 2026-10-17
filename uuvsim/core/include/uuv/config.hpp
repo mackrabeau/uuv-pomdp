@@ -13,7 +13,7 @@ enum class InfoMeasure { Shannon = 0, Rao = 1 };
 struct Config {
     // ==== environment (paper Sec. 2-3) ====
     int n = 20;                  // grid side length
-    int r = 2;                   // sensor range
+    int r = 3;                   // sensor range (default 3 since paper.md §5l; legacy/paper runs used 2)
     int L = 3;                   // labels: 0 empty, 1 mine, 2 object
     std::vector<double> q;       // map prior q(l); empty -> uniform 1/L
     double slip = 0.1;           // zeta: transition slip probability
