@@ -89,6 +89,14 @@ python uuvsim/scripts/train_value.py --wandb            # writes models/value_be
 python uuvsim/scripts/policy_comparison.py --policies rh --set eval=net value_net=models/value_best.bin rh_depth=1
 ```
 
+### Paper figures (track 1)
+
+```bash
+python uuvsim/scripts/paper_figures.py            # all figures + SUMMARY.md, overnight
+python uuvsim/scripts/paper_figures.py --quick    # smoke test, ~5 min
+python uuvsim/scripts/paper_figures.py --only f4 f5
+```
+
 ### Value net on the GPU (two heads + CC-POMCP)
 
 Windows, from a *Developer PowerShell* (Python 3.12, VS 2022 Build Tools):
