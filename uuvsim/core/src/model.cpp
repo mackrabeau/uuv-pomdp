@@ -57,6 +57,20 @@ void Config::validate() const {
     if (boundary != "clip" && boundary != "water") throw std::invalid_argument("boundary must be clip or water");
     if (eval != "none" && eval != "net") throw std::invalid_argument("eval must be none or net");
     if (eval == "net" && value_net.empty()) throw std::invalid_argument("eval=net needs value_net");
+    if (lambda_move < 0) throw std::invalid_argument("lambda_move must be >= 0");
+    if (dest_horizon < 1 || dest_samples < 1 || dest_area_targets < 0 || dest_frontier_targets < 0)
+        throw std::invalid_argument("dest_horizon, dest_samples >= 1; dest targets >= 0");
+    if (mission) {
+        if (home_size < 1 || home_size >= n) throw std::invalid_argument("home_size must be in [1, n)");
+        if (p0 / n >= home_size || p0 % n >= home_size) throw std::invalid_argument("p0 must lie in the home square");
+        if (clear_target <= 0 || clear_target >= 1) throw std::invalid_argument("clear_target must be in (0,1)");
+        if (declare_p <= 0 || declare_p > 1) throw std::invalid_argument("declare_p must be in (0,1]");
+        const int r0 = area_r0 >= 0 ? area_r0 : n / 2 - 2, r1 = area_r1 >= 0 ? area_r1 : n / 2 + 1;
+        const int c0 = area_c0 >= 0 ? area_c0 : 0, c1 = area_c1 >= 0 ? area_c1 : n - 1;
+        if (r0 < 0 || r1 >= n || c0 < 0 || c1 >= n || r0 > r1 || c0 > c1)
+            throw std::invalid_argument("clearance area out of the grid");
+        if (r0 < home_size && c0 < home_size) throw std::invalid_argument("clearance area overlaps the home square");
+    }
 }
 
 Model::Model(const Config& cfg) : cfg_(cfg) {
@@ -66,9 +80,23 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
     L = cfg_.L;
     num_cells = n * n;
     prior_ = cfg_.prior();
+    home_prior_.assign(L, 0.0);
+    home_prior_[0] = 1.0;
+    if (cfg_.mission) {
+        home_.assign(num_cells, 0);
+        area_.assign(num_cells, 0);
+        const int r0 = cfg_.area_r0 >= 0 ? cfg_.area_r0 : n / 2 - 2, r1 = cfg_.area_r1 >= 0 ? cfg_.area_r1 : n / 2 + 1;
+        const int c0 = cfg_.area_c0 >= 0 ? cfg_.area_c0 : 0, c1 = cfg_.area_c1 >= 0 ? cfg_.area_c1 : n - 1;
+        for (int k = 0; k < num_cells; ++k) {
+            const int i = k / n, j = k % n;
+            if (i < cfg_.home_size && j < cfg_.home_size) home_[k] = 1, home_list_.push_back(k);
+            if (i >= r0 && i <= r1 && j >= c0 && j <= c1) area_[k] = 1, area_list_.push_back(k);
+        }
+    }
 
     for (int x : {0, 1, -1})
         for (int y : {0, 1, -1}) actions_.push_back({x, y});
+    stay_ = action_index(0, 0);
 
     // sensor offsets ||delta|| <= r, same order as the Python build_offsets()
     for (int di = -r; di <= r; ++di)
@@ -175,7 +203,7 @@ int Model::tau(int pos, int a) const {
 
 std::vector<int8_t> Model::sample_map(Rng& rng) const {
     std::vector<int8_t> m(num_cells);
-    for (auto& v : m) v = (int8_t)rng.categorical(prior_.data(), L);
+    for (int k = 0; k < num_cells; ++k) m[k] = (int8_t)rng.categorical(cell_prior(k), L);
     return m;
 }
 
@@ -188,7 +216,7 @@ std::vector<int8_t> Model::sample_world(Rng& rng) const {
         std::vector<int8_t> m(num_cells, 0);
         std::vector<int> free;
         for (int k = 0; k < num_cells; ++k)
-            if (!(safe && k == c.p0)) free.push_back(k);
+            if (!(safe && k == c.p0) && !in_home(k)) free.push_back(k);
         auto place = [&](int count, int8_t label) {
             for (int i = 0; i < count && !free.empty(); ++i) {
                 const int j = rng.below((int)free.size());
@@ -198,7 +226,7 @@ std::vector<int8_t> Model::sample_world(Rng& rng) const {
             }
         };
         place(std::max(0, c.world_mines), 1);
-        if (safe && std::max(0, c.world_objects) > 0) free.push_back(c.p0);  // objects may sit at launch
+        if (safe && std::max(0, c.world_objects) > 0 && !in_home(c.p0)) free.push_back(c.p0);  // objects may sit at launch
         place(std::max(0, c.world_objects), 2);
         return m;
     }
@@ -211,6 +239,7 @@ std::vector<int8_t> Model::sample_world(Rng& rng) const {
         nw[1] = 0.0;
         m[c.p0] = (int8_t)rng.categorical(nw.data(), L);
     }
+    for (int k : home_list_) m[k] = 0;  // the home square is mine- and object-free
     return m;
 }
 

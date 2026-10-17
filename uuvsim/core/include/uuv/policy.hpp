@@ -81,6 +81,8 @@ struct RootSafety {
     bool allowed[Model::num_actions];
 };
 RootSafety root_safety(const Model& m, const Belief& b, const FactoredBelief& fb);
+// planning-side mission end: MAP position in home and the area cleared
+bool mission_done(const FactoredBelief& b);
 
 // rollout heuristic: head for the nearest uncertain cell
 int frontier_action(const FactoredBelief& b, double eps, Rng& rng);

@@ -39,6 +39,22 @@ struct Config {
     // UUV is not told; the initial scan reveals its own cell.
     bool safe_launch = true;
 
+    // ==== clearance mission (paper.md §2g) ====
+    // Start in a home square (known mine-free, top-left corner, contains
+    // p0), clear the area A (a rectangle, default a 4-row channel across the
+    // middle) to P(no undeclared mine in A) >= clear_target, then return
+    // home. The episode ends on the return home after clearance, or at the
+    // horizon. A cell with P(mine) >= declare_p is a declared mine (assumed
+    // marked / neutralised) and drops out of the clearance product.
+    bool mission = false;
+    int home_size = 3;
+    int area_r0 = -1, area_r1 = -1, area_c0 = -1, area_c1 = -1;  // inclusive; -1 = default channel
+    double clear_target = 0.95;
+    double declare_p = 0.95;
+    double lambda_clear = 50.0;   // cost -lambda_clear * (log P_clear' - log P_clear)
+    double lambda_move = 0.0;     // effort: cost per move (not for "stay"); any mode
+    double mission_reward = 200.0;  // reward (negative cost) on returning home cleared
+
     // ==== true world (how the simulator draws the TRUE map) ====
     // The agent's prior is q. The true map can come from a different
     // distribution (a misspecified prior, e.g. agent uniform, world sparse):
@@ -120,7 +136,19 @@ struct Config {
     // unscanned route has it. Cells with P(mine) >= path_block are impassable. The shield
     // still checks every executed step.
     double path_risk_weight = 20.0;
-    double path_block = 0.5;     // keep root statistics + one child per action (training data)
+    double path_block = 0.5;
+
+    // ==== destination planner ("dest") ====
+    // Candidates: the 9 single moves, "go home" (mission), up to
+    // dest_area_targets cells of the area still to clear, and up to
+    // dest_frontier_targets exploration frontiers. Each is scored by
+    // dest_samples rollouts over the same dest_horizon-step window: follow
+    // the candidate's safe path (or its move), then the default behaviour
+    // (clear the area; go home once cleared; else explore). Replans each step.
+    int dest_horizon = 30;
+    int dest_samples = 4;
+    int dest_area_targets = 5;
+    int dest_frontier_targets = 2;     // keep root statistics + one child per action (training data)
 
     // ==== search extensions (receding horizon) ====
     int rh_time_ms = 0;        // >0: iterative deepening until this budget

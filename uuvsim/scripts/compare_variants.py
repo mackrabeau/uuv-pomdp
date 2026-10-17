@@ -79,11 +79,22 @@ def main():
                 "mines_total": [float(l["mines_total"][-1]) for l in logs],
                 "false_mines": [float(l["false_mines"][-1]) for l in logs],
                 "distinct": [len(set(l["true_pos"].astype(int).tolist())) for l in logs],
+                "complete": [float(l["complete"][-1]) for l in logs],
+                "clearance": [float(l["clearance"][-1]) for l in logs],
+                "t_clear": [float(np.argmax(l["cleared"] > 0)) if l["cleared"].max() > 0 else float("nan") for l in logs],
+                "t_end": [float(len(l["t"]) - 1) for l in logs],
                 "plan_ms": float(np.mean([l["plan_ms"][1:].mean() for l in logs])),
                 "wall_s": time.time() - t0,
             }
             rows[name] = r
             hm, ds = mean_ci(r["hamming"]), mean_ci(r["disc_strikes"])
+            if cfg.mission:
+                tc = [x for x in r["t_clear"] if x == x]
+                te = [t for t, ok in zip(r["t_end"], r["complete"]) if ok]
+                print(f"  {'':<14} mission: success {100 * np.mean(r['complete']):3.0f}%  cleared in "
+                      f"{100 * len(tc) / len(r['t_clear']):3.0f}% (median t {np.median(tc) if tc else float('nan'):.0f})"
+                      f"  median t home {np.median(te) if te else float('nan'):.0f}  final clearance "
+                      f"{np.mean(r['clearance']):.3f}")
             print(f"  {name:<14} {hm[0]:7.1f} ±{hm[1]:<5.1f} {ds[0]:7.3f} ±{ds[1]:<6.3f} "
                   f"{np.mean(r['mine_strikes']):8.2f} {100 * np.mean(r['still']):5.0f}% {np.mean(r['distinct']):6.0f}"
                   f" {100 * np.mean(r['map_accuracy']):5.1f}% {np.sum(r['mines_found']):5.0f}/{np.sum(r['mines_total']):<6.0f}"

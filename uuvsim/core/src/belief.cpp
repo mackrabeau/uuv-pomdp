@@ -92,13 +92,33 @@ double info_measure(const std::vector<double>& pos, const std::vector<double>& c
     return shannon_pos(pos) + shannon_cells(cells, L);
 }
 
+double cell_clear(const Model& m, int k, const double* b) {
+    if (!m.in_area(k) || m.L < 2) return 0.0;
+    const double pm = b[1];
+    if (pm >= m.cfg().declare_p) return 0.0;  // declared mine: handled
+    return std::log(std::max(1e-300, 1.0 - pm));
+}
+
+double log_clear(const Model& m, const std::vector<double>& cells) {
+    double s = 0;
+    for (int k : m.area_cells()) s += cell_clear(m, k, &cells[k * m.L]);
+    return s;
+}
+
+double objective_potential(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells) {
+    const Config& c = m.cfg();
+    double v = c.lambda_exp * info_measure(pos, cells, m.L, c.info);
+    if (m.mission()) v -= c.lambda_clear * log_clear(m, cells);
+    return v;
+}
+
 double safety_cost(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells, int a) {
     double c = 0;
     for (int p = 0; p < m.num_cells; ++p) {
         if (pos[p] <= 0) continue;
         for (const auto& t : m.trans(p, a)) c += pos[p] * t.prob * m.hazard(t.pos, cells.data());
     }
-    return c;
+    return c + m.effort(a);
 }
 
 double Belief::expect_next(const Model& m, int a, const CellFn& f) const {
@@ -113,7 +133,7 @@ double Belief::expect_next(const Model& m, int a, const CellFn& f) const {
 }
 
 double safety_cost_joint(const Model& m, const Belief& b, int a) {
-    return b.expect_next(m, a, [&](int q, const double* cells) { return m.hazard(q, cells); });
+    return b.expect_next(m, a, [&](int q, const double* cells) { return m.hazard(q, cells); }) + m.effort(a);
 }
 
 double strike_prob(const Model& m, const Belief& b, int a) {
@@ -136,7 +156,7 @@ FactoredBelief::FactoredBelief(const Model& m, int p0) : m_(&m) {
     pos_[p0] = 1.0;
     cells_.resize(m.num_cells * m.L);
     for (int k = 0; k < m.num_cells; ++k)
-        for (int l = 0; l < m.L; ++l) cells_[k * m.L + l] = m.prior()[l];
+        for (int l = 0; l < m.L; ++l) cells_[k * m.L + l] = m.cell_prior(k)[l];
     init_caches();
 }
 
@@ -157,12 +177,15 @@ void FactoredBelief::init_caches() {
     const int L = m_->L;
     H_.resize(m_->num_cells);
     G_.resize(m_->num_cells);
-    sumH_ = sumG_ = 0;
+    C_.resize(m_->num_cells);
+    sumH_ = sumG_ = sumC_ = 0;
     for (int k = 0; k < m_->num_cells; ++k) {
         H_[k] = cell_H(&cells_[k * L], L);
         G_[k] = cell_G(&cells_[k * L], L);
+        C_[k] = cell_clear(*m_, k, &cells_[k * L]);
         sumH_ += H_[k];
         sumG_ += G_[k];
+        sumC_ += C_[k];
     }
     support_.clear();
     for (int k = 0; k < m_->num_cells; ++k)
@@ -174,6 +197,13 @@ double FactoredBelief::info(InfoMeasure im) const {
     double h = 0;
     for (int p : support_) h -= xlogx(pos_[p]);
     return h + sumH_;
+}
+
+double FactoredBelief::potential() const {
+    const Config& c = m_->cfg();
+    double v = c.lambda_exp * info(c.info);
+    if (m_->mission()) v -= c.lambda_clear * sumC_;
+    return v;
 }
 
 double FactoredBelief::pos_entropy() const {
@@ -200,7 +230,7 @@ double FactoredBelief::safety(int a) const {
     for (int p : support_) {
         for (const auto& t : m.trans(p, a)) c += pos_[p] * t.prob * m.hazard(t.pos, cells_.data());
     }
-    return c;
+    return c + m.effort(a);
 }
 
 double FactoredBelief::likelihood(int q, const Obs& y, bool ignore_mask) const {
@@ -305,10 +335,13 @@ void FactoredBelief::update(int a, const Obs& y, Rng&) {
         for (int l = 0; l < L; ++l) b[l] /= s;
         sumH_ -= H_[k];
         sumG_ -= G_[k];
+        sumC_ -= C_[k];
         H_[k] = cell_H(b, L);
         G_[k] = cell_G(b, L);
+        C_[k] = cell_clear(m, k, b);
         sumH_ += H_[k];
         sumG_ += G_[k];
+        sumC_ += C_[k];
         S.tmark[k] = 0;
     }
 
@@ -384,7 +417,7 @@ ExactBelief::ExactBelief(const Model& m, int p0) : m_(&m) {
     B_.assign((size_t)num_maps_ * nc, 0.0);
     for (int id = 0; id < num_maps_; ++id) {
         double pr = 1.0;
-        for (int k = 0; k < nc; ++k) pr *= m.prior()[maps_[(size_t)id * nc + k]];
+        for (int k = 0; k < nc; ++k) pr *= m.cell_prior(k)[maps_[(size_t)id * nc + k]];
         B_[(size_t)id * nc + p0] = pr;
     }
     marginals();
@@ -497,7 +530,7 @@ RBPFBelief::RBPFBelief(const Model& m, int p0, int K) : m_(&m), K_(K) {
     maps_.resize((size_t)K * stride);
     for (int i = 0; i < K; ++i)
         for (int k = 0; k < m.num_cells; ++k)
-            for (int l = 0; l < m.L; ++l) maps_[(size_t)i * stride + k * m.L + l] = m.prior()[l];
+            for (int l = 0; l < m.L; ++l) maps_[(size_t)i * stride + k * m.L + l] = m.cell_prior(k)[l];
 }
 
 double RBPFBelief::likelihood(int i, int q, const Obs& y, bool ignore_mask, int ocell, const double* ob) const {

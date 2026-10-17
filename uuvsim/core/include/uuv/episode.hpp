@@ -41,6 +41,13 @@ struct StepRecord {
     int obj_occupancy = 0;    // cumulative steps spent on an object cell (parking)
     double plan_ms = 0, filter_ms = 0;
     double cc_lambda = 0, cc_hat = 0;  // CC-POMCP multiplier and admissible budget after this step
+    // clearance mission
+    double clearance = 0;     // P(no undeclared mine in the area | belief)
+    double c_clear = 0;       // realised -lambda_clear * (log P_clear' - log P_clear)
+    double c_term = 0;        // -mission_reward on the step that completes the mission
+    int cleared = 0;          // 1 once clearance >= clear_target has been reached
+    int in_home = 0;          // true position in the home square
+    int complete = 0;         // returned home with the area cleared (episode over)
 };
 
 class Episode {
@@ -51,7 +58,8 @@ public:
 
     void step();
     void run();  // until horizon
-    bool done() const { return t_ >= model_.cfg().horizon; }
+    bool done() const { return complete_ || t_ >= model_.cfg().horizon; }
+    bool complete() const { return complete_; }
     int t() const { return t_; }
 
     const Model& model() const { return model_; }
@@ -65,7 +73,8 @@ public:
     uint64_t seed() const { return seed_; }
 
 private:
-    void record(int action, double c_safe, double c_exp, double plan_ms, double filter_ms);
+    void record(int action, double c_safe, double c_exp, double c_clear, double c_term, double plan_ms,
+                double filter_ms);
 
     Model model_;
     uint64_t seed_;
@@ -76,7 +85,8 @@ private:
     int pos_;
     int t_ = 0;
     double disc_ = 1.0;
-    double I_ = 0;
+    double I_ = 0, C_ = 0;  // information measure, log P_clear of the current belief
+    bool cleared_ = false, complete_ = false;
     double p_strike_ = 0;
     bool collided_ = false;
     std::vector<int> path_;

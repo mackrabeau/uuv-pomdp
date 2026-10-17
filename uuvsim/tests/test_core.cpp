@@ -483,6 +483,38 @@ static void test_cc_mcts() {
           "root info missing");
 }
 
+// Clearance mission: home known clear in prior and world, clearance product,
+// and the destination planner completes an easy mission (no mines, exact
+// position, no slip): clear the channel, then come home -> episode ends early.
+static void test_mission() {
+    std::printf("clearance mission + destination planner\n");
+    Config c;
+    c.n = 10;
+    c.mission = true;
+    c.q = {0.9, 0.05, 0.05};
+    c.known_position = true;
+    c.slip = 0.0;
+    c.horizon = 300;
+    c.world_mines = 0;
+    c.world_objects = 0;
+    c.lambda_move = 0.5;
+    Model m(c);
+    for (int k : m.home_cells()) CHECK(m.cell_prior(k)[0] == 1.0, "home prior must be empty");
+    CHECK((int)m.area_cells().size() == 40, "default channel: 4 rows x 10, got %d", (int)m.area_cells().size());
+    FactoredBelief fb(m, 0);
+    const double expect = 40 * std::log(0.95);
+    CHECK(std::abs(fb.log_clear() - expect) < 1e-9 && std::abs(log_clear(m, fb.cell_marginals()) - expect) < 1e-9,
+          "log clear %g expected %g", fb.log_clear(), expect);
+    Episode ep(c, "rbpf", "dest", 4);
+    for (int k : m.home_cells()) CHECK(ep.true_map()[k] == 0, "home must be empty in the world");
+    ep.run();
+    const auto& L = ep.log().back();
+    CHECK(ep.complete() && L.complete && L.cleared && L.in_home, "mission not completed (t=%d, clearance %g)",
+          L.t, L.clearance);
+    CHECK((int)ep.log().size() - 1 < c.horizon, "episode should end early on return");
+    CHECK(L.c_term == -c.mission_reward, "terminal reward missing");
+}
+
 static void test_search_extensions() {
     std::printf("search extensions run\n");
     for (std::string ev : {"none"}) {
@@ -516,6 +548,7 @@ int main() {
     test_value_net_file();
     test_value_net_v2();
     test_cc_mcts();
+    test_mission();
     test_search_extensions();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);

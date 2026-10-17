@@ -40,7 +40,8 @@ Episode::Episode(const Config& cfg, const std::string& filter, const std::string
         belief_->update(model_.action_index(0, 0), last_obs_, filter_rng_);
     }
     I_ = info_measure(belief_->pos_marginal(), belief_->cell_marginals(), model_.L, cfg.info);
-    record(-1, 0, 0, 0, 0);
+    C_ = log_clear(model_, belief_->cell_marginals());
+    record(-1, 0, 0, 0, 0, 0, 0);
 }
 
 void Episode::step() {
@@ -68,17 +69,31 @@ void Episode::step() {
     const double I2 = info_measure(belief_->pos_marginal(), belief_->cell_marginals(), model_.L, c.info);
     const double c_exp = c.lambda_exp * (I2 - I_);
     I_ = I2;
+    double c_clear = 0, c_term = 0;
+    if (model_.mission()) {
+        const double C2 = log_clear(model_, belief_->cell_marginals());
+        c_clear = -c.lambda_clear * (C2 - C_);
+        C_ = C2;
+        if (C_ >= std::log(c.clear_target)) cleared_ = true;
+        // the mission ends when the UUV is (truly) back home with the area
+        // cleared under its belief; "must clear first, then return"
+        if (cleared_ && C_ >= std::log(c.clear_target) && model_.in_home(pos_)) {
+            complete_ = true;
+            c_term = -c.mission_reward;
+        }
+    }
 
     ++t_;
     path_.push_back(pos_);
-    record(a, c_safe, c_exp, plan_ms, filter_ms);
+    record(a, c_safe, c_exp, c_clear, c_term, plan_ms, filter_ms);
 }
 
 void Episode::run() {
     while (!done()) step();
 }
 
-void Episode::record(int action, double c_safe, double c_exp, double plan_ms, double filter_ms) {
+void Episode::record(int action, double c_safe, double c_exp, double c_clear, double c_term, double plan_ms,
+                     double filter_ms) {
     const Model& m = model_;
     const auto& pos = belief_->pos_marginal();
     const auto& cells = belief_->cell_marginals();
@@ -123,7 +138,13 @@ void Episode::record(int action, double c_safe, double c_exp, double plan_ms, do
     r.c_safe = c_safe;
     r.p_strike = action >= 0 ? p_strike_ : 0.0;
     r.c_exp = c_exp;
-    r.cost = c_safe + c_exp;
+    r.c_clear = c_clear;
+    r.c_term = c_term;
+    r.clearance = m.mission() ? std::exp(C_) : 0.0;
+    r.cleared = cleared_;
+    r.in_home = m.in_home(pos_);
+    r.complete = complete_;
+    r.cost = c_safe + c_exp + c_clear + c_term;
     const StepRecord* prev = log_.empty() ? nullptr : &log_.back();
     r.disc_cost = (prev ? prev->disc_cost : 0.0) + (action >= 0 ? disc_ * r.cost : 0.0);
     if (action >= 0) disc_ *= m.cfg().beta;

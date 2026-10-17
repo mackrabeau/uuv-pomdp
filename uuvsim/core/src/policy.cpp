@@ -122,6 +122,206 @@ private:
 };
 
 // ----------------------------------------------------------------------
+// Destination planner: options = single moves + "go home" + area targets +
+// frontiers, each scored by rollouts over a common window (paper.md P13).
+
+namespace {
+
+double cell_entropy_of(const double* b, int L) {
+    double h = 0;
+    for (int l = 0; l < L; ++l)
+        if (b[l] > 0) h -= b[l] * std::log(b[l]);
+    return h;
+}
+
+int chebyshev(const Model& m, int a, int b) {
+    return std::max(std::abs(m.row(a) - m.row(b)), std::abs(m.col(a) - m.col(b)));
+}
+
+}  // namespace
+
+class DestinationPolicy final : public Policy {
+public:
+    explicit DestinationPolicy(const Model& m) : m_(m) {
+        for (double q : m.prior())
+            if (q > 0) h0_ -= q * std::log(q);
+        if (m.mission() && !m.area_cells().empty())
+            deficit_ = -std::log(m.cfg().clear_target) / (double)m.area_cells().size();
+    }
+
+    int act(const Belief& b, Rng& rng) override {
+        const Config& c = m_.cfg();
+        constexpr int A = Model::num_actions;
+        constexpr double inf = std::numeric_limits<double>::infinity();
+        const FactoredBelief fb = to_factored(m_, b);
+        const RootSafety rs = root_safety(m_, b, fb);
+        const int est = fb.map_position();
+        const auto& cells = fb.cell_marginals();
+        const int L = m_.L;
+
+        struct Cand {
+            int first = -1;           // first action
+            int target = -1;          // -1: a single move, then the default behaviour
+            std::vector<double> field;  // safe cost-to-go to target
+        };
+        std::vector<Cand> cands;
+        for (int a = 0; a < A; ++a) cands.push_back({a, -1, {}});
+
+        auto first_step = [&](const std::vector<double>& d) {
+            int best = -1;
+            for (int a = 0; a < A; ++a) {
+                if (!rs.allowed[a]) continue;
+                const double v = d[m_.tau(est, a)];
+                if (v == inf) continue;
+                if (best < 0 || v < d[m_.tau(est, best)]) best = a;
+            }
+            return best;
+        };
+        auto add_target = [&](int t) {
+            if (t < 0 || t == est) return;
+            Cand cd;
+            cd.target = t;
+            cd.field = safe_distance_field(m_, cells, t);
+            if (cd.field[est] == inf) return;
+            cd.first = first_step(cd.field);
+            if (cd.first >= 0) cands.push_back(std::move(cd));
+        };
+        // nearest cells (by Chebyshev distance) satisfying pred, spaced >= r apart
+        auto spread = [&](const std::vector<int>& pool, int k) {
+            std::vector<int> sorted = pool, out;
+            std::sort(sorted.begin(), sorted.end(),
+                      [&](int x, int y) { return chebyshev(m_, est, x) < chebyshev(m_, est, y); });
+            for (int x : sorted) {
+                if ((int)out.size() >= k) break;
+                bool far = true;
+                for (int o : out) far &= chebyshev(m_, x, o) >= m_.r;
+                if (far) out.push_back(x);
+            }
+            return out;
+        };
+
+        if (m_.mission()) {
+            int home = -1;
+            for (int h : m_.home_cells())
+                if (home < 0 || chebyshev(m_, est, h) < chebyshev(m_, est, home)) home = h;
+            if (!m_.in_home(est)) add_target(home);
+            std::vector<int> todo;
+            for (int k : m_.area_cells())
+                if (uncleared(&cells[k * L])) todo.push_back(k);
+            for (int t : spread(todo, c.dest_area_targets)) add_target(t);
+        }
+        if (c.dest_frontier_targets > 0) {
+            std::vector<int> fr;
+            for (int k = 0; k < m_.num_cells; ++k)
+                if (!m_.in_area(k) && cell_entropy_of(&cells[k * L], L) >= 0.5 * h0_) fr.push_back(k);
+            for (int t : spread(fr, c.dest_frontier_targets)) add_target(t);
+        }
+
+        // score every candidate with common random numbers
+        const uint64_t seed = rng.next();
+        const double I0 = fb.potential();
+        int best = -1;
+        double bestq = inf;
+        for (size_t ci = 0; ci < cands.size(); ++ci) {
+            const Cand& cd = cands[ci];
+            if (!rs.allowed[cd.first]) continue;
+            double acc = 0;
+            for (int s = 0; s < c.dest_samples; ++s) {
+                Rng r(hash_seed(seed, s));
+                acc += rollout(fb, I0, cd.first, cd.target, cd.field, rs.safe[cd.first], r);
+            }
+            const double q = acc / c.dest_samples;
+            if (q < bestq) bestq = q, best = (int)ci;
+        }
+        last_target_ = best >= 0 ? cands[best].target : -1;
+        if (best >= 0) return cands[best].first;
+        int a0 = 0;  // nothing allowed scored: least risky
+        for (int a = 1; a < A; ++a)
+            if (rs.pstrike[a] < rs.pstrike[a0]) a0 = a;
+        return a0;
+    }
+    const char* name() const override { return "dest"; }
+
+private:
+    bool uncleared(const double* b) const {
+        if (deficit_ <= 0) return false;
+        const double pm = b[1];
+        return pm < m_.cfg().declare_p && -std::log(std::max(1e-300, 1.0 - pm)) > deficit_;
+    }
+
+    // default behaviour inside rollouts: go home once cleared; else head for
+    // the nearest area cell still to clear; else the nearest unexplored cell
+    int base_action(const FactoredBelief& b) const {
+        const int est = b.map_position();
+        const auto& cells = b.cell_marginals();
+        const int L = m_.L;
+        int target = -1, bd = std::numeric_limits<int>::max();
+        auto consider = [&](int k) {
+            const int d = chebyshev(m_, est, k);
+            if (d > 0 && d < bd) bd = d, target = k;
+        };
+        if (m_.mission()) {
+            if (b.log_clear() >= std::log(m_.cfg().clear_target)) {
+                if (m_.in_home(est)) return m_.stay_action();
+                for (int h : m_.home_cells()) consider(h);
+                return step_toward(m_, est, target);
+            }
+            for (int k : m_.area_cells())
+                if (uncleared(&cells[k * L])) consider(k);
+            if (target >= 0) return step_toward(m_, est, target);
+        }
+        for (int k = 0; k < m_.num_cells; ++k)
+            if (cell_entropy_of(&cells[k * L], L) >= 0.5 * h0_) consider(k);
+        return target >= 0 ? step_toward(m_, est, target) : m_.stay_action();
+    }
+
+    double rollout(FactoredBelief b, double I, int first, int target, const std::vector<double>& field,
+                   double first_safe, Rng& r) const {
+        const Config& c = m_.cfg();
+        double total = 0, disc = 1;
+        bool approach = target >= 0;
+        for (int step = 0; step < c.dest_horizon; ++step) {
+            int a;
+            if (step == 0) {
+                a = first;
+            } else if (approach) {
+                const int est = b.map_position();
+                if (est == target) {
+                    approach = false;
+                    a = base_action(b);
+                } else {
+                    a = m_.stay_action();
+                    double bd = field[est];
+                    for (int x = 0; x < Model::num_actions; ++x) {
+                        const double v = field[m_.tau(est, x)];
+                        if (v < bd) bd = v, a = x;
+                    }
+                    if (a == m_.stay_action()) approach = false, a = base_action(b);
+                }
+            } else {
+                a = base_action(b);
+            }
+            const double cs = step == 0 ? first_safe : b.safety(a);
+            const Obs y = b.sample_observation(a, r);
+            b.update(a, y, r);
+            const double I2 = b.potential();
+            total += disc * (cs + (I2 - I));
+            I = I2;
+            if (mission_done(b)) {
+                total -= disc * c.mission_reward;
+                break;
+            }
+            disc *= c.beta;
+        }
+        return total;
+    }
+
+    const Model& m_;
+    double h0_ = 0, deficit_ = 0;
+    int last_target_ = -1;
+};
+
+// ----------------------------------------------------------------------
 
 class RecedingHorizonPolicy final : public Policy {
 public:
@@ -172,7 +372,7 @@ private:
                  bool extended, const RootSafety* rs = nullptr) const {
         const Config& c = m_.cfg();
         constexpr int A = Model::num_actions;
-        const double Ib = b.info(c.info);
+        const double Ib = b.potential();
 
         int rep[A];
         for (int a = 0; a < A; ++a) {
@@ -209,9 +409,11 @@ private:
                 const Obs y = b.sample_observation(a, r);
                 FactoredBelief nb = b;
                 nb.update(a, y, r);
-                double v = c.lambda_exp * (nb.info(c.info) - Ib);
+                double v = nb.potential() - Ib;
                 const uint64_t child = hash_seed(seed, 7919 + s);
-                if (d > 1)
+                if (mission_done(nb))  // returned home with the area cleared: episode ends
+                    v -= c.mission_reward;
+                else if (d > 1)
                     v += c.beta * value(nb, d - 1, child, nullptr, tie, false, extended);
                 else if (c.rh_quiesce > 0 && !extended && nb.pos_entropy() > c.rh_quiesce)
                     v += c.beta * value(nb, 1, child, nullptr, tie, false, true);
@@ -265,7 +467,7 @@ public:
     MctsTree(const Model& m, FactoredBelief root, std::shared_ptr<const Evaluator> ev, const RootSafety* rs,
              double lambda, double c_hat)
         : m_(m), c_(m.cfg()), eval_(std::move(ev)), rs_(rs), lambda_(lambda), c_hat_(c_hat) {
-        const double I = root.info(c_.info);
+        const double I = root.potential();
         nodes_.emplace_back(std::move(root), I);
     }
 
@@ -311,7 +513,7 @@ private:
         double cR = 0, cC = 0;  // immediate costs (R without the info term)
         bool init = false;
         std::vector<int> kids;      // child belief nodes (sampled observations)
-        std::vector<double> kcost;  // lambda_exp * (I(child) - I(parent))
+        std::vector<double> kcost;  // Phi(child) - Phi(parent)
     };
     struct BNode {
         BNode(FactoredBelief&& fb, double I) : b(std::move(fb)), I(I) {}
@@ -376,8 +578,8 @@ private:
             const RC im = immediate(m_, b, a);
             const Obs y = b.sample_observation(a, rng);
             b.update(a, y, rng);
-            const double I2 = b.info(c_.info);
-            total.r += disc * (im.r + c_.lambda_exp * (I2 - I));
+            const double I2 = b.potential();
+            total.r += disc * (im.r + (I2 - I));
             total.c += disc * im.c;
             I = I2;
             disc *= c_.beta;
@@ -410,8 +612,8 @@ private:
             const Obs y = nd.b.sample_observation(a, rng);
             FactoredBelief nb = nd.b;
             nb.update(a, y, rng);
-            const double I2 = nb.info(c_.info);
-            kc = c_.lambda_exp * (I2 - nd.I);
+            const double I2 = nb.potential();
+            kc = I2 - nd.I;
             nodes_.emplace_back(std::move(nb), I2);
             const int kid = (int)nodes_.size() - 1;
             an.kids.push_back(kid);
@@ -539,6 +741,12 @@ private:
 }  // namespace
 
 // ----------------------------------------------------------------------
+
+bool mission_done(const FactoredBelief& b) {
+    const Model& m = b.model();
+    if (!m.mission()) return false;
+    return m.in_home(b.map_position()) && b.log_clear() >= std::log(m.cfg().clear_target);
+}
 
 RootSafety root_safety(const Model& m, const Belief& b, const FactoredBelief& fb) {
     const Config& c = m.cfg();
@@ -674,7 +882,7 @@ int frontier_action(const FactoredBelief& b, double eps, Rng& rng) {
     return pick;
 }
 
-std::vector<std::string> policy_kinds() { return {"random", "lawnmower", "greedy", "rh", "mcts"}; }
+std::vector<std::string> policy_kinds() { return {"random", "lawnmower", "greedy", "rh", "mcts", "dest"}; }
 
 std::unique_ptr<Policy> make_policy(const std::string& kind, const Model& m) {
     if (kind == "random") return std::make_unique<RandomPolicy>(m);
@@ -682,7 +890,8 @@ std::unique_ptr<Policy> make_policy(const std::string& kind, const Model& m) {
     if (kind == "greedy") return std::make_unique<RecedingHorizonPolicy>(m, 1, "greedy");
     if (kind == "rh") return std::make_unique<RecedingHorizonPolicy>(m, m.cfg().rh_depth, "rh");
     if (kind == "mcts") return std::make_unique<MctsPolicy>(m);
-    throw std::invalid_argument("unknown policy: " + kind + " (random | lawnmower | greedy | rh | mcts)");
+    if (kind == "dest") return std::make_unique<DestinationPolicy>(m);
+    throw std::invalid_argument("unknown policy: " + kind + " (random | lawnmower | greedy | rh | mcts | dest)");
 }
 
 }  // namespace uuv

@@ -62,7 +62,16 @@ double shannon_pos(const std::vector<double>& pos);
 double shannon_cells(const std::vector<double>& cells, int L);
 double rao_cells(const std::vector<double>& cells, int L);
 
-// ---- safety cost c_safe(pi, u) (paper eq. 20 + strike term) ----
+// ---- clearance mission ----
+// log P(no undeclared mine in the clearance area) under independent cell
+// marginals: sum over area cells with P(mine) < declare_p of log(1 - P(mine))
+double cell_clear(const Model& m, int k, const double* b);
+double log_clear(const Model& m, const std::vector<double>& cells);
+// Phi(pi) = lambda_exp I(pi) - lambda_clear log P_clear(pi): the belief-change
+// part of the stage cost is Phi(pi') - Phi(pi)
+double objective_potential(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells);
+
+// ---- safety cost c_safe(pi, u) (paper eq. 20 + strike term) + effort ----
 // on the marginals (approximation: position and map independent)
 double safety_cost(const Model& m, const std::vector<double>& pos, const std::vector<double>& cells, int a);
 // on the joint belief (exact for ExactBelief, per-particle for RBPFBelief)
@@ -86,6 +95,8 @@ public:
 
     // planner helpers (cached / incremental, so cheap in tree search)
     double info(InfoMeasure im) const;
+    double potential() const;                 // objective_potential, incrementally cached
+    double log_clear() const { return sumC_; }
     double pos_entropy() const;
     double cell_entropy(int k) const { return H_[k]; }
     const std::vector<int>& support() const { return support_; }
@@ -100,8 +111,8 @@ private:
 
     const Model* m_;
     std::vector<double> pos_, cells_;
-    std::vector<double> H_, G_;  // per-cell Shannon entropy and Rao term
-    double sumH_ = 0, sumG_ = 0;
+    std::vector<double> H_, G_, C_;  // per-cell Shannon entropy, Rao term, log P(clear)
+    double sumH_ = 0, sumG_ = 0, sumC_ = 0;
     std::vector<int> support_;
 };
 

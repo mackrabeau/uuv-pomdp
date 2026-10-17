@@ -38,6 +38,17 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
         return true;
     }
     if (key == "world_mines") return I(c.world_mines);
+    if (key == "mission") { c.mission = (val == "1" || val == "true"); return true; }
+    if (key == "home_size") return I(c.home_size);
+    if (key == "area_r0") return I(c.area_r0);
+    if (key == "area_r1") return I(c.area_r1);
+    if (key == "area_c0") return I(c.area_c0);
+    if (key == "area_c1") return I(c.area_c1);
+    if (key == "clear_target") return D(c.clear_target);
+    if (key == "declare_p") return D(c.declare_p);
+    if (key == "lambda_clear") return D(c.lambda_clear);
+    if (key == "lambda_move") return D(c.lambda_move);
+    if (key == "mission_reward") return D(c.mission_reward);
     if (key == "world_objects") return I(c.world_objects);
     if (key == "slip") return D(c.slip);
     if (key == "eps") return D(c.eps);
@@ -78,6 +89,10 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "threads") return I(c.threads);
     if (key == "path_risk_weight") return D(c.path_risk_weight);
     if (key == "path_block") return D(c.path_block);
+    if (key == "dest_horizon") return I(c.dest_horizon);
+    if (key == "dest_samples") return I(c.dest_samples);
+    if (key == "dest_area_targets") return I(c.dest_area_targets);
+    if (key == "dest_frontier_targets") return I(c.dest_frontier_targets);
     if (key == "mcts_cc") { c.mcts_cc = (val == "1" || val == "true"); return true; }
     if (key == "cc_budget") return D(c.cc_budget);
     if (key == "cc_alpha") return D(c.cc_alpha);

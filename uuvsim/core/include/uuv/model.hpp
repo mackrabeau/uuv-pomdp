@@ -40,6 +40,18 @@ public:
     const std::vector<Action>& actions() const { return actions_; }
     const std::vector<Offset>& offsets() const { return offsets_; }
     const std::vector<double>& prior() const { return prior_; }
+    // agent's prior for cell k (home cells are known empty in a mission)
+    const double* cell_prior(int k) const { return in_home(k) ? home_prior_.data() : prior_.data(); }
+
+    // ---- clearance mission ----
+    bool mission() const { return cfg_.mission; }
+    bool in_home(int k) const { return !home_.empty() && home_[k]; }
+    bool in_area(int k) const { return !area_.empty() && area_[k]; }
+    const std::vector<int>& area_cells() const { return area_list_; }
+    const std::vector<int>& home_cells() const { return home_list_; }
+    // effort cost of action a (lambda_move per move; "stay" is free)
+    double effort(int a) const { return a == stay_ ? 0.0 : cfg_.lambda_move; }
+    int stay_action() const { return stay_; }
 
     int cell(int i, int j) const { return i * n + j; }
     int row(int k) const { return k / n; }
@@ -103,7 +115,10 @@ public:
 
 private:
     Config cfg_;
-    std::vector<double> prior_;
+    std::vector<double> prior_, home_prior_;
+    std::vector<char> home_, area_;
+    std::vector<int> home_list_, area_list_;
+    int stay_ = 0;
     std::vector<Action> actions_;
     std::vector<Offset> offsets_;
     std::vector<double> rho_;

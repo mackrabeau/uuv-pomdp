@@ -54,6 +54,12 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["obj_occupancy"] = col([](const StepRecord& r) { return r.obj_occupancy; });
     d["plan_ms"] = col([](const StepRecord& r) { return r.plan_ms; });
     d["filter_ms"] = col([](const StepRecord& r) { return r.filter_ms; });
+    d["clearance"] = col([](const StepRecord& r) { return r.clearance; });
+    d["c_clear"] = col([](const StepRecord& r) { return r.c_clear; });
+    d["c_term"] = col([](const StepRecord& r) { return r.c_term; });
+    d["cleared"] = col([](const StepRecord& r) { return r.cleared; });
+    d["in_home"] = col([](const StepRecord& r) { return r.in_home; });
+    d["complete"] = col([](const StepRecord& r) { return r.complete; });
     d["mines_found"] = col([](const StepRecord& r) { return r.mines_found; });
     d["false_mines"] = col([](const StepRecord& r) { return r.false_mines; });
     d["mines_total"] = col([](const StepRecord& r) { return r.mines_total; });
@@ -160,6 +166,21 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("record_root", &Config::record_root)
         .def_readwrite("path_risk_weight", &Config::path_risk_weight)
         .def_readwrite("path_block", &Config::path_block)
+        .def_readwrite("dest_horizon", &Config::dest_horizon)
+        .def_readwrite("dest_samples", &Config::dest_samples)
+        .def_readwrite("dest_area_targets", &Config::dest_area_targets)
+        .def_readwrite("dest_frontier_targets", &Config::dest_frontier_targets)
+        .def_readwrite("mission", &Config::mission)
+        .def_readwrite("home_size", &Config::home_size)
+        .def_readwrite("area_r0", &Config::area_r0)
+        .def_readwrite("area_r1", &Config::area_r1)
+        .def_readwrite("area_c0", &Config::area_c0)
+        .def_readwrite("area_c1", &Config::area_c1)
+        .def_readwrite("clear_target", &Config::clear_target)
+        .def_readwrite("declare_p", &Config::declare_p)
+        .def_readwrite("lambda_clear", &Config::lambda_clear)
+        .def_readwrite("lambda_move", &Config::lambda_move)
+        .def_readwrite("mission_reward", &Config::mission_reward)
         .def_readwrite("rh_time_ms", &Config::rh_time_ms)
         .def_readwrite("rh_quiesce", &Config::rh_quiesce)
         .def_readwrite("rh_prune", &Config::rh_prune)
@@ -177,7 +198,10 @@ PYBIND11_MODULE(_core, mod) {
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
                                   "pw_k", "pw_alpha", "rollout_eps", "threads", "rh_time_ms", "rh_quiesce",
                                   "rh_prune", "eval", "value_net", "boundary", "initial_scan", "safe_launch", "world_q",
-                                  "world_mines", "world_objects", "mcts_cc", "cc_budget", "path_risk_weight", "path_block"})
+                                  "world_mines", "world_objects", "mcts_cc", "cc_budget", "path_risk_weight", "path_block",
+                                  "mission", "home_size", "area_r0", "area_r1", "area_c0", "area_c1", "clear_target",
+                                  "declare_p", "lambda_clear", "lambda_move", "mission_reward", "dest_horizon", "dest_samples",
+                                  "dest_area_targets", "dest_frontier_targets"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
             return d;
@@ -284,6 +308,7 @@ PYBIND11_MODULE(_core, mod) {
         .def("step", &Episode::step, py::call_guard<py::gil_scoped_release>())
         .def("run", &Episode::run, py::call_guard<py::gil_scoped_release>())
         .def_property_readonly("done", &Episode::done)
+        .def_property_readonly("complete", &Episode::complete)
         .def_property_readonly("t", &Episode::t)
         .def_property_readonly("true_pos", &Episode::true_pos)
         .def_property_readonly("path", &Episode::path)

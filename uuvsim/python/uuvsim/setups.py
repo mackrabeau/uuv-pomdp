@@ -5,6 +5,9 @@
                   (shield above slip/8 = 0.0125, paper.md §5k; r=3 from §5l)
     sparse-block  same, objects block motion
     uniform       uniform prior q=1/3 (paper's convergence theorems), same otherwise
+    mission       sparse + clearance mission: start in a 3x3 home square (known
+                  clear), clear the channel (rows n/2-2..n/2+1) to 95 %, return
+                  home; effort 0.5 per move (paper.md §2g)
 
 Extra overrides: --set KEY=VALUE (any uuvsim.Config field).
 """
@@ -20,6 +23,7 @@ SETUPS = {
     "sparse": {**COMMON, "q": [0.9, 0.05, 0.05]},
     "sparse-block": {**COMMON, "q": [0.9, 0.05, 0.05], "objects_block": True},
     "uniform": {**COMMON, "q": []},
+    "mission": {**COMMON, "q": [0.9, 0.05, 0.05], "mission": True, "lambda_move": 0.5},
 }
 
 
