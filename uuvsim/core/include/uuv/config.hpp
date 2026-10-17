@@ -51,9 +51,9 @@ struct Config {
     int area_r0 = -1, area_r1 = -1, area_c0 = -1, area_c1 = -1;  // inclusive; -1 = default channel
     double clear_target = 0.95;
     double declare_p = 0.95;
-    double lambda_clear = 50.0;   // cost -lambda_clear * (log P_clear' - log P_clear)
+    double lambda_clear = 100.0;    // cost -lambda_clear * (log P_clear' - log P_clear); tuned, paper.md §5q
     double lambda_move = 0.0;     // effort: cost per move (not for "stay"); any mode
-    double mission_reward = 200.0;  // reward (negative cost) on returning home cleared
+    double mission_reward = 500.0;  // reward (negative cost) on returning home cleared; tuned, paper.md §5q
 
     // ==== hunting: identification sensor (paper.md §2h) ====
     // inspect=true adds action 9 "inspect": hold position (no slip) for one
@@ -154,7 +154,7 @@ struct Config {
     // dest_samples rollouts over the same dest_horizon-step window: follow
     // the candidate's safe path (or its move), then the default behaviour
     // (clear the area; go home once cleared; else explore). Replans each step.
-    int dest_horizon = 30;
+    int dest_horizon = 50;  // tuned, paper.md §5q
     int dest_samples = 4;
     int dest_area_targets = 5;
     int dest_frontier_targets = 2;     // keep root statistics + one child per action (training data)
