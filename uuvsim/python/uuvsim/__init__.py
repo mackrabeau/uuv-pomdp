@@ -28,5 +28,5 @@ from ._core import (  # noqa: F401
 METRICS = (
     "hamming", "msee_pos", "p_true_pos", "map_accuracy", "H_fact", "H_pos", "rao",
     "c_safe", "p_strike", "c_exp", "cost", "disc_cost", "mine_exposure", "obj_exposure", "mine_strikes", "obj_strikes", "mine_occupancy", "obj_occupancy",
-    "plan_ms", "filter_ms", "cc_lambda", "cc_hat", "mines_found", "false_mines", "mines_total", "clearance", "c_clear", "c_term", "cleared", "in_home", "complete",
+    "plan_ms", "filter_ms", "cc_lambda", "cc_hat", "mines_found", "false_mines", "mines_total", "area_mines_found", "area_mines_total", "clearance", "c_clear", "c_term", "cleared", "in_home", "complete",
 )

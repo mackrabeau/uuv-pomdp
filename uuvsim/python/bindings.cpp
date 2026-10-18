@@ -63,6 +63,8 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["mines_found"] = col([](const StepRecord& r) { return r.mines_found; });
     d["false_mines"] = col([](const StepRecord& r) { return r.false_mines; });
     d["mines_total"] = col([](const StepRecord& r) { return r.mines_total; });
+    d["area_mines_found"] = col([](const StepRecord& r) { return r.area_mines_found; });
+    d["area_mines_total"] = col([](const StepRecord& r) { return r.area_mines_total; });
     d["cc_lambda"] = col([](const StepRecord& r) { return r.cc_lambda; });
     d["cc_hat"] = col([](const StepRecord& r) { return r.cc_hat; });
     return d;

@@ -26,6 +26,7 @@ struct StepRecord {
     // mine detection (prior-independent): true mines with P(mine) >= 0.5,
     // non-mine cells with P(mine) >= 0.5, and the number of true mines
     double mines_found = 0, false_mines = 0, mines_total = 0;
+    double area_mines_found = 0, area_mines_total = 0;  // the same, inside the clearance area only
     double H_fact = 0, H_pos = 0, rao = 0;
     // costs of the step that led here
     double c_safe = 0;        // expected safety cost c_safe(pi_{t-1}, u), joint belief

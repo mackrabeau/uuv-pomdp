@@ -116,6 +116,7 @@ void Episode::record(int action, double c_safe, double c_exp, double c_clear, do
             if (map_[k] == 1) {
                 r.mines_total += 1;
                 r.mines_found += det;
+                if (m.in_area(k)) r.area_mines_total += 1, r.area_mines_found += det;
             } else {
                 r.false_mines += det;
             }

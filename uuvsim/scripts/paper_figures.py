@@ -6,8 +6,9 @@
 
 Output folder (default results/paper/): one PDF + PNG per figure, raw
 per-episode data as JSON, and SUMMARY.md with every table (means, 95 % CIs,
-paired differences, tail statistics). All variants within a figure share the
-same seeds (common random numbers), so differences are paired.
+paired differences, tail statistics). Every figure uses the same seeds
+(common random numbers), so differences are paired and the default
+configuration gives the same numbers wherever it appears.
 
   f1  filter accuracy vs exact (factored, RBPF K)      -> compare_filters.py
   f2  online planners vs quantized exact VI (toy)       -> compare_exact_vi.py
@@ -51,6 +52,15 @@ def disc_strikes(log, beta):
     return float((beta ** np.arange(len(inc))) @ inc)
 
 
+SEED0 = 700_000
+
+
+def paper_seeds(args):
+    """One seed block for every figure: the default configuration, which
+    appears in f4, f5, f6 and f8, then gives identical rows everywhere."""
+    return list(range(SEED0, SEED0 + args.episodes))
+
+
 def run_variants(setup, variants, n, horizon, seeds, threads, common=None):
     """variants: [(name, policy, overrides)] -> {name: per-episode metrics}."""
     out = {}
@@ -67,10 +77,12 @@ def run_variants(setup, variants, n, horizon, seeds, threads, common=None):
             "disc_strikes": [disc_strikes(l, cfg.beta) for l in logs],
             "distinct": [float(len(set(l["true_pos"].astype(int).tolist()))) for l in logs],
             "still": [float(np.mean(np.diff(l["true_pos"]) == 0)) for l in logs],
-            "H_pos": [float(np.mean(l["H_pos"])) for l in logs],
+            "H_pos": [max(0.0, float(np.mean(l["H_pos"]))) for l in logs],  # rounding: -1e-17 -> 0
             "clearance": [float(l["clearance"][-1]) for l in logs],
             "mines_found": [float(l["mines_found"][-1]) for l in logs],
             "mines_total": [float(l["mines_total"][-1]) for l in logs],
+            "area_mines_found": [float(l["area_mines_found"][-1]) for l in logs],
+            "area_mines_total": [float(l["area_mines_total"][-1]) for l in logs],
             "plan_ms": float(np.mean([l["plan_ms"][1:].mean() for l in logs])),
             "wall_s": time.time() - t0,
         }
@@ -164,7 +176,7 @@ def f2(args, out, md):
 
 def f3(args, out, md):
     n, T = (12, 60) if args.quick else (40, 400)
-    seeds = list(range(700_000, 700_000 + args.episodes))
+    seeds = paper_seeds(args)
     slips = [0.0, 0.02, 0.05, 0.1]
     variants = [(f"slip {z:g}", "rh", {"slip": z}) for z in slips]
     variants.append(("known position (slip 0.1)", "rh", {"known_position": True}))
@@ -194,7 +206,7 @@ def f3(args, out, md):
 
 def f4(args, out, md):
     T = 150 if args.quick else 600
-    seeds = list(range(710_000, 710_000 + args.episodes))
+    seeds = paper_seeds(args)
     deltas = [0.0, 0.005, 0.01, 0.015, 0.02, 0.03, 0.05]
     variants = [(f"delta {d:g}", "dest", {"shield_delta": d}) for d in deltas]
     res = run_variants("hunt", variants, 20, T, seeds, args.threads)
@@ -239,7 +251,7 @@ WORLDS = [("prior world (≈20 mines + 20 MLOs)", {}),
 
 def f5(args, out, md):
     T = 150 if args.quick else 600
-    seeds = list(range(720_000, 720_000 + args.episodes))
+    seeds = paper_seeds(args)
     allres = {}
     md.append(f"## f5. Mission comparison (hunt, n=20, T={T}, {len(seeds)} paired seeds)\n")
     fig, ax = new_fig(3, w=3.2, h=3.0)
@@ -250,7 +262,7 @@ def f5(args, out, md):
         ref = res["dest + inspect"]
         md.append(f"### {world}\n")
         md.append("| planner | success | median t complete | strikes / mission | final map error | "
-                  "mines found | Δ success vs dest+inspect | Δ strikes |\n|---|---|---|---|---|---|---|---|")
+                  "mines found in A | Δ success vs dest+inspect | Δ strikes |\n|---|---|---|---|---|---|---|---|")
         for name, _, _ in F5_VARIANTS:
             r = res[name]
             p = paired_diff(r["success"], ref["success"])
@@ -258,7 +270,7 @@ def f5(args, out, md):
             same = name == "dest + inspect"
             md.append(f"| {name} | {ci_str(r['success'], 0, 100)} % | {fmt(t_complete(r), 0)} | "
                       f"{ci_str(r['strikes'], 2)} | {ci_str(r['hamming'])} | "
-                      f"{sum(r['mines_found']):.0f}/{sum(r['mines_total']):.0f} | "
+                      f"{sum(r['area_mines_found']):.0f}/{sum(r['area_mines_total']):.0f} | "
                       + ("—" if same else f"{100 * p['diff']:+.1f} ± {100 * p['ci']:.1f} pp{' *' if p['significant'] else ''}")
                       + " | " + ("—" if same else f"{q['diff']:+.2f} ± {q['ci']:.2f}{' *' if q['significant'] else ''}")
                       + " |")
@@ -276,13 +288,14 @@ def f5(args, out, md):
     fig.legend(*ax[0].get_legend_handles_labels(), frameon=False, fontsize=8, loc="upper center", ncol=2)
     fig.tight_layout(rect=(0, 0, 1, 0.9))
     save(fig, out, "f5_missions", layout=False)
-    md.append("* = paired 95 % CI excludes 0.\n")
+    md.append("Mines found in A: true mines in the clearance area with P(mine) >= 0.5 at the end, summed over "
+              "episodes. * = paired 95 % CI excludes 0.\n")
     return allres
 
 
 def f6(args, out, md):
     T = 150 if args.quick else 600
-    seeds = list(range(730_000, 730_000 + args.episodes))
+    seeds = paper_seeds(args)
     moves = [0.0, 0.5, 1.0, 2.0, 4.0]
     variants = [(f"lambda_move {v:g}", "dest", {"lambda_move": v}) for v in moves]
     res = run_variants("hunt", variants, 20, T, seeds, args.threads)
@@ -322,7 +335,7 @@ def f7(args, out, md, f5res):
 
 def f8(args, out, md):
     T = 150 if args.quick else 600
-    seeds = list(range(740_000, 740_000 + args.episodes))
+    seeds = paper_seeds(args)
     variants = [("Shannon", "dest", {"info": uuvsim.InfoMeasure.Shannon}),
                 ("Rao (W~1, Hamming metric)", "dest", {"info": uuvsim.InfoMeasure.Rao})]
     res = run_variants("hunt", variants, 20, T, seeds, args.threads)
