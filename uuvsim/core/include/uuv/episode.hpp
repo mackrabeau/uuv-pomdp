@@ -49,6 +49,7 @@ struct StepRecord {
     int cleared = 0;          // 1 once clearance >= clear_target has been reached
     int in_home = 0;          // true position in the home square
     int complete = 0;         // returned home with the area cleared (episode over)
+    int choice = -1;          // dest: kind of the winning candidate (Policy::last_choice)
 };
 
 class Episode {

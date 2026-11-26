@@ -157,7 +157,25 @@ struct Config {
     int dest_horizon = 50;  // tuned, paper.md §5q
     int dest_samples = 4;
     int dest_area_targets = 5;
-    int dest_frontier_targets = 2;     // keep root statistics + one child per action (training data)
+    int dest_frontier_targets = 2;
+    bool dest_sweep = true;  // offer the area's sweep lanes as a candidate (ablation switch)
+
+    // ==== abstract (macro-action) planner ("abstract") ====
+    // Open-loop MCTS over macro-action sequences: Go(region), GoHome,
+    // Relocalize, Scan (stay), Inspect. Regions are abs_region x abs_region
+    // blocks; the root offers Go for the abs_regions_k most promising
+    // regions. Each simulation runs abs_depth macros (Go capped at
+    // abs_macro_len steps) on the factored belief. See abstract.cpp.
+    int abs_region = 5;
+    int abs_sims = 120;       // total simulations (at least abs_scenarios x root macros)
+    int abs_scenarios = 8;    // determinized worlds shared by all root macros
+    int abs_depth = 3;
+    int abs_macro_len = 12;
+    int abs_regions_k = 6;
+    double abs_ucb_c = 1.0;
+    bool abs_reloc = true;   // offer Relocalize (ablation switch)
+    bool abs_shield_paths = true;  // routes avoid cells the shield would refuse (needs shield_delta > 0)
+    bool abs_commit = true;  // run a chosen macro to its end before replanning (PUMA); false = replan every step
 
     // ==== leaf evaluation ====
     std::string eval = "none";  // none | net

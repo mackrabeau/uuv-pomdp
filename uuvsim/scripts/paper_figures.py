@@ -19,6 +19,8 @@ configuration gives the same numbers wherever it appears.
   f6  success vs time Pareto: effort weight lambda_move sweep (hunt, tuned)
   f7  tails: q95 / CVaR90 of map error and strikes (from f5, no extra runs)
   f8  Shannon vs Rao exploration cost in the mission (hunt), incl. tails
+  f9  cost ablation: exploration + clearance vs clearance only vs exploration
+      only (+ neither), dest + inspect, both worlds
 
 Tail metrics follow Gusija, Alajaji & Yuksel (2026): q95 = 95th percentile,
 CVaR90 = mean of the worst 10 % of episodes.
@@ -53,6 +55,7 @@ def disc_strikes(log, beta):
 
 
 SEED0 = 700_000
+STAY, INSPECT = 0, 9  # action indices (model.cpp: 0 = stay, 1-8 = moves, 9 = inspect)
 
 
 def paper_seeds(args):
@@ -77,6 +80,12 @@ def run_variants(setup, variants, n, horizon, seeds, threads, common=None):
             "disc_strikes": [disc_strikes(l, cfg.beta) for l in logs],
             "distinct": [float(len(set(l["true_pos"].astype(int).tolist()))) for l in logs],
             "still": [float(np.mean(np.diff(l["true_pos"]) == 0)) for l in logs],
+            # effort / speed: cells actually moved (incl. slips), commanded moves, inspect
+            # actions, and the first step with P_clear >= target (nan if never)
+            "distance": [float(np.sum(np.diff(l["true_pos"]) != 0)) for l in logs],
+            "moves_cmd": [float(np.sum((l["action"][1:] != STAY) & (l["action"][1:] != INSPECT))) for l in logs],
+            "inspects": [float(np.sum(l["action"][1:] == INSPECT)) for l in logs],
+            "t_clear": [first_step(l["cleared"]) for l in logs],
             "H_pos": [max(0.0, float(np.mean(l["H_pos"]))) for l in logs],  # rounding: -1e-17 -> 0
             "clearance": [float(l["clearance"][-1]) for l in logs],
             "mines_found": [float(l["mines_found"][-1]) for l in logs],
@@ -89,6 +98,37 @@ def run_variants(setup, variants, n, horizon, seeds, threads, common=None):
         out[name] = r
         print(f"    {name:<22} done in {r['wall_s']:.0f}s", flush=True)
     return out
+
+
+def first_step(flag):
+    idx = np.flatnonzero(np.asarray(flag) > 0)
+    return float(idx[0]) if len(idx) else float("nan")
+
+
+def ci_sub(vals, d=0):
+    """mean ± 95 % CI over the finite entries, with their count; '—' if none"""
+    v = np.asarray([x for x in vals if x == x], float)
+    if len(v) == 0:
+        return "—"
+    if len(v) == 1:
+        return f"{v[0]:.{d}f} (n=1)"
+    m, h = mean_ci(v)
+    return f"{m:.{d}f} ± {h:.{d}f} (n={len(v)})"
+
+
+def effort_table(md, res):
+    """effort and speed per mission for every variant in res (mean ± 95 % CI);
+    times are over the missions that got there, so they are not paired"""
+    md.append("Effort and speed (per mission; strike-free = completed with 0 mine strikes):\n")
+    md.append("| variant | strike-free success | distance travelled | moves commanded | inspects | "
+              "steps to clearance | steps to complete |\n|---|---|---|---|---|---|---|")
+    for name, r in res.items():
+        clean = np.asarray(r["success"]) * (np.asarray(r["strikes"]) == 0)
+        t_done = [t if s else float("nan") for t, s in zip(r["t_end"], r["success"])]
+        md.append(f"| {name} | {ci_str(clean, 0, 100)} % | {ci_str(r['distance'], 0)} | "
+                  f"{ci_str(r['moves_cmd'], 0)} | {ci_str(r['inspects'], 0)} | {ci_sub(r['t_clear'])} | "
+                  f"{ci_sub(t_done)} |")
+    md.append("")
 
 
 def q95(x):
@@ -237,6 +277,7 @@ def f4(args, out, md):
                   f"{100 * np.mean(r['still']):.0f} % | {100 * p['diff']:+.1f} ± {100 * p['ci']:.1f} pp"
                   f"{' *' if p['significant'] and d != 0.02 else ''} |")
     md.append(f"\nζ/8 = {knee:.4f}. * = paired 95 % CI excludes 0.\n")
+    effort_table(md, res)
     return res
 
 
@@ -275,6 +316,7 @@ def f5(args, out, md):
                       + " | " + ("—" if same else f"{q['diff']:+.2f} ± {q['ci']:.2f}{' *' if q['significant'] else ''}")
                       + " |")
         md.append("")
+        effort_table(md, res)
         x = np.arange(len(F5_VARIANTS)) + (wi - 0.5) * 0.3
         for a, key, scale in ((ax[0], "success", 100), (ax[1], "strikes", 1), (ax[2], "hamming", 1)):
             for xi, (name, _, _) in zip(x, F5_VARIANTS):
@@ -319,6 +361,7 @@ def f6(args, out, md):
         r = res[f"lambda_move {v:g}"]
         md.append(f"| {v:g} | {ci_str(r['success'], 0, 100)} % | {fmt(t_complete(r), 0)} | {ci_str(r['strikes'], 2)} |")
     md.append("")
+    effort_table(md, res)
     return res
 
 
@@ -359,18 +402,77 @@ def f8(args, out, md):
               f"{' *' if p['significant'] else ''}; success {100 * s['diff']:+.1f} ± {100 * s['ci']:.1f} pp"
               f"{' *' if s['significant'] else ''}. λ_exp is the same for both, so the scales differ "
               "(Rao ≤ Shannon per cell); a fair comparison would tune λ_exp per cost as Gusija et al. do.\n")
+    effort_table(md, res)
     return res
+
+
+F9_VARIANTS = [("exploration + clearance", "dest", {}),
+               ("clearance only (λ_exp 0)", "dest", {"lambda_exp": 0.0}),
+               ("exploration only (λ_clear 0)", "dest", {"lambda_clear": 0.0}),
+               ("neither (λ_exp 0, λ_clear 0)", "dest", {"lambda_exp": 0.0, "lambda_clear": 0.0})]
+
+
+def f9(args, out, md):
+    """Cost ablation: Phi = lambda_exp I - lambda_clear log P_clear with each
+    term switched off. Safety, effort and the mission reward stay on in every
+    arm; mission success (P_clear >= 0.95, then home) does not depend on the
+    weights, so only the planner's incentives change."""
+    T = 150 if args.quick else 600
+    seeds = paper_seeds(args)
+    allres = {}
+    md.append(f"## f9. Cost ablation: exploration vs clearance term ({args.f9_policy} + inspect, hunt, n=20, T={T}, "
+              f"{len(seeds)} paired seeds)\n")
+    fig, ax = new_fig(3, w=3.2, h=3.0)
+    for wi, (world, wover) in enumerate(WORLDS):
+        print(f"  world: {world}", flush=True)
+        variants = [(name, args.f9_policy, over) for name, _, over in F9_VARIANTS]
+        res = run_variants("hunt", variants, 20, T, seeds, args.threads, common=wover)
+        allres[world] = res
+        ref = res[F9_VARIANTS[0][0]]
+        md.append(f"### {world}\n")
+        md.append("| cost | success | median t complete | strikes / mission | final map error | "
+                  "mines found in A | Δ success vs both | Δ map error vs both |\n|---|---|---|---|---|---|---|---|")
+        for name, _, _ in F9_VARIANTS:
+            r = res[name]
+            p = paired_diff(r["success"], ref["success"])
+            q = paired_diff(r["hamming"], ref["hamming"])
+            same = name == F9_VARIANTS[0][0]
+            md.append(f"| {name} | {ci_str(r['success'], 0, 100)} % | {fmt(t_complete(r), 0)} | "
+                      f"{ci_str(r['strikes'], 2)} | {ci_str(r['hamming'])} | "
+                      f"{sum(r['area_mines_found']):.0f}/{sum(r['area_mines_total']):.0f} | "
+                      + ("—" if same else f"{100 * p['diff']:+.1f} ± {100 * p['ci']:.1f} pp{' *' if p['significant'] else ''}")
+                      + " | " + ("—" if same else f"{q['diff']:+.1f} ± {q['ci']:.1f}{' *' if q['significant'] else ''}")
+                      + " |")
+        md.append("")
+        effort_table(md, res)
+        x = np.arange(len(F9_VARIANTS)) + (wi - 0.5) * 0.3
+        for a, key, scale in ((ax[0], "success", 100), (ax[1], "strikes", 1), (ax[2], "hamming", 1)):
+            for xi, (name, _, _) in zip(x, F9_VARIANTS):
+                errbar(a, xi, res[name][key], PALETTE[wi], marker="o" if wi == 0 else "s", scale=scale,
+                       hi=100 if key == "success" else None,
+                       label=world if (key == "success" and name == F9_VARIANTS[0][0]) else None)
+    labels = ["both", "clear only", "explore only", "neither"]
+    for a, t in zip(ax, ["mission success (%)", "mine strikes per mission", "final map error"]):
+        a.set_xticks(range(len(labels)), labels, fontsize=7, rotation=30)
+        a.set_title(t, fontsize=9, color=INK)
+    fig.legend(*ax[0].get_legend_handles_labels(), frameon=False, fontsize=8, loc="upper center", ncol=2)
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    save(fig, out, "f9_cost_ablation", layout=False)
+    md.append("Every arm keeps c_safe, λ_move and the mission reward R; 'neither' is the control with no belief "
+              "shaping. * = paired 95 % CI excludes 0.\n")
+    return allres
 
 
 # ---------------------------------------------------------------- main
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", nargs="+", default=["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"])
+    ap.add_argument("--only", nargs="+", default=["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"])
     ap.add_argument("--episodes", type=int, default=None, help="paired seeds per variant (default 64; quick 4)")
     ap.add_argument("--quick", action="store_true", help="tiny smoke test")
     ap.add_argument("--threads", type=int, default=os.cpu_count())
     ap.add_argument("--out", default="results/paper")
+    ap.add_argument("--f9-policy", default="dest", help="planner for the f9 cost ablation (dest, rh, mcts)")
     args = ap.parse_args()
     args.episodes = args.episodes or (4 if args.quick else 64)
     args.out = os.path.abspath(args.out)  # f2 runs from the repo root (legacy modules)
@@ -380,7 +482,7 @@ def main():
           + (" — QUICK SMOKE TEST, not for the paper" if args.quick else "") + ".\n"]
     raw = {}
     t0 = time.time()
-    order = ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"]
+    order = ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"]
     for f in order:
         if f not in args.only:
             continue

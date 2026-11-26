@@ -25,3 +25,15 @@ tests/__pycache__
 /artifacts/
 __pycache__/
 .vscode/
+
+# value-net checkpoints (negative result, paper.md §5j); kept locally
+/models/
+CLAUDE.md
+CLAUDE.local.md
+MISTAKES.md
+
+/paper/paper.md
+/paper/paper_plan.md
+
+
+/research_notes/

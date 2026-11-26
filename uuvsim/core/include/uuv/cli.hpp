@@ -96,6 +96,17 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "dest_samples") return I(c.dest_samples);
     if (key == "dest_area_targets") return I(c.dest_area_targets);
     if (key == "dest_frontier_targets") return I(c.dest_frontier_targets);
+    if (key == "dest_sweep") { c.dest_sweep = (val == "1" || val == "true"); return true; }
+    if (key == "abs_region") return I(c.abs_region);
+    if (key == "abs_sims") return I(c.abs_sims);
+    if (key == "abs_scenarios") return I(c.abs_scenarios);
+    if (key == "abs_depth") return I(c.abs_depth);
+    if (key == "abs_macro_len") return I(c.abs_macro_len);
+    if (key == "abs_regions_k") return I(c.abs_regions_k);
+    if (key == "abs_ucb_c") return D(c.abs_ucb_c);
+    if (key == "abs_reloc") { c.abs_reloc = (val == "1" || val == "true"); return true; }
+    if (key == "abs_shield_paths") { c.abs_shield_paths = (val == "1" || val == "true"); return true; }
+    if (key == "abs_commit") { c.abs_commit = (val == "1" || val == "true"); return true; }
     if (key == "mcts_cc") { c.mcts_cc = (val == "1" || val == "true"); return true; }
     if (key == "cc_budget") return D(c.cc_budget);
     if (key == "cc_alpha") return D(c.cc_alpha);

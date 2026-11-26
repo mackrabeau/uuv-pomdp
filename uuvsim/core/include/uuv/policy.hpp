@@ -16,6 +16,7 @@
 // belief (position marginal x cell marginals), using the paper's stage cost
 // c(pi,u) = lambda_exp * (I(pi') - I(pi)) + c_safe(pi,u).
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,7 +43,11 @@ struct RootInfo {
 // map (cell marginals, n^2 x L), 8-connected, entering cell k costs
 // 1 + path_risk_weight * P(hazard at k); cells with P(hazard) >= path_block
 // are impassable (infinite). Hazard = mine, plus object when objects block.
-std::vector<double> safe_distance_field(const Model& m, const std::vector<double>& cells, int target);
+// block_risk (default off): cells whose slip-weighted mine-strike risk on
+// entry, from already mapped cells, exceeds it are impassable too (pass the
+// shield bound so routes avoid steps the shield would refuse).
+std::vector<double> safe_distance_field(const Model& m, const std::vector<double>& cells, int target,
+                                        double block_risk = std::numeric_limits<double>::infinity());
 // boustrophedon lane-end waypoints covering rows r0..r1, columns c0..c1
 std::vector<int> lane_waypoints(const Model& m, int r0, int r1, int c0, int c1);
 
@@ -58,6 +63,10 @@ public:
     // per-action root scores of the last decision (rh only; diagnostics):
     // q = safety + mean(info cost + beta * future), safe = safety part
     virtual bool last_scores(double* /*q*/, double* /*safe*/) const { return false; }
+    // dest / abstract (diagnostics): kind of the winning candidate of the last decision,
+    // dest: 0 single action, 1 go home, 2 area target, 3 sweep, 4 frontier;
+    // abstract: 1 go home, 5 go region, 6 relocalize, 7 scan (stay), 8 inspect, 9 clear region; -1 otherwise
+    virtual int last_choice() const { return -1; }
     virtual void reset() {}
 };
 

@@ -171,6 +171,7 @@ void Episode::record(int action, double c_safe, double c_exp, double c_clear, do
     r.plan_ms = plan_ms;
     r.cc_lambda = policy_->cc_lambda();
     r.cc_hat = policy_->cc_hat();
+    r.choice = action >= 0 ? policy_->last_choice() : -1;
     r.filter_ms = filter_ms;
     log_.push_back(r);
 }

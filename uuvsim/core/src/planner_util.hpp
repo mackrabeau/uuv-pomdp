@@ -67,5 +67,6 @@ std::unique_ptr<Policy> make_lawnmower_policy(const Model& m);
 std::unique_ptr<Policy> make_rh_policy(const Model& m, int depth, const char* name);
 std::unique_ptr<Policy> make_mcts_policy(const Model& m);
 std::unique_ptr<Policy> make_dest_policy(const Model& m);
+std::unique_ptr<Policy> make_abstract_policy(const Model& m);
 
 }  // namespace uuv

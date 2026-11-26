@@ -68,7 +68,7 @@ FactoredBelief to_factored(const Model& m, const Belief& b) {
     return FactoredBelief(m, b.pos_marginal(), b.cell_marginals());
 }
 
-std::vector<double> safe_distance_field(const Model& m, const std::vector<double>& cells, int target) {
+std::vector<double> safe_distance_field(const Model& m, const std::vector<double>& cells, int target, double block_risk) {
     const Config& c = m.cfg();
     const int nc = m.num_cells, L = m.L;
     constexpr double inf = std::numeric_limits<double>::infinity();
@@ -88,18 +88,37 @@ std::vector<double> safe_distance_field(const Model& m, const std::vector<double
     // shield checks each executed step (unscanned cells are scanned first).
     std::vector<double> h(nc);
     for (int k = 0; k < nc; ++k) h[k] = hazard(k);
+    // shield-aware blocking (block_risk finite): P(mine) of cells already
+    // mapped (top label >= 0.8); unmapped cells count 0, they are scanned
+    // before they are entered
+    const bool shield_aware = block_risk < inf && L > 1;
+    std::vector<double> pk;
+    if (shield_aware) {
+        pk.assign(nc, 0.0);
+        for (int k = 0; k < nc; ++k) {
+            double mx = 0;
+            for (int l = 0; l < L; ++l) mx = std::max(mx, cells[k * L + l]);
+            if (mx >= 0.8) pk[k] = cells[k * L + 1];
+        }
+    }
     std::vector<double> enter(nc), d(nc, inf);
     for (int k = 0; k < nc; ++k) {
-        double nb = 0;
+        double nb = 0, nbk = 0;
         int cnt = 0;
         const int i = m.row(k), j = m.col(k);
         for (int di = -1; di <= 1; ++di)
             for (int dj = -1; dj <= 1; ++dj) {
                 const int ii = i + di, jj = j + dj;
-                if ((di || dj) && ii >= 0 && jj >= 0 && ii < m.n && jj < m.n) nb += h[m.cell(ii, jj)], ++cnt;
+                if ((di || dj) && ii >= 0 && jj >= 0 && ii < m.n && jj < m.n) {
+                    nb += h[m.cell(ii, jj)], ++cnt;
+                    if (shield_aware) nbk += pk[m.cell(ii, jj)];
+                }
             }
         const double risk = (1.0 - c.slip) * h[k] + (cnt ? c.slip * nb / cnt : 0.0);
-        const bool blocked = h[k] >= c.path_block;
+        bool blocked = h[k] >= c.path_block;
+        // (the target itself is exempt: the field is also used from the current cell)
+        if (shield_aware && k != target && (1.0 - c.slip) * pk[k] + (cnt ? c.slip * nbk / cnt : 0.0) > block_risk)
+            blocked = true;
         enter[k] = blocked ? inf : 1.0 + c.path_risk_weight * std::max(0.0, risk - h0);
     }
     if (enter[target] == inf) return d;
@@ -169,7 +188,7 @@ int frontier_action(const FactoredBelief& b, double eps, Rng& rng) {
     return pick;
 }
 
-std::vector<std::string> policy_kinds() { return {"random", "lawnmower", "greedy", "rh", "mcts", "dest"}; }
+std::vector<std::string> policy_kinds() { return {"random", "lawnmower", "greedy", "rh", "mcts", "dest", "abstract"}; }
 
 std::unique_ptr<Policy> make_policy(const std::string& kind, const Model& m) {
     if (kind == "random") return make_random_policy(m);
@@ -178,7 +197,8 @@ std::unique_ptr<Policy> make_policy(const std::string& kind, const Model& m) {
     if (kind == "rh") return make_rh_policy(m, m.cfg().rh_depth, "rh");
     if (kind == "mcts") return make_mcts_policy(m);
     if (kind == "dest") return make_dest_policy(m);
-    throw std::invalid_argument("unknown policy: " + kind + " (random | lawnmower | greedy | rh | mcts | dest)");
+    if (kind == "abstract") return make_abstract_policy(m);
+    throw std::invalid_argument("unknown policy: " + kind + " (random | lawnmower | greedy | rh | mcts | dest | abstract)");
 }
 
 }  // namespace uuv

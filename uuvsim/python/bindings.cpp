@@ -67,6 +67,7 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["area_mines_total"] = col([](const StepRecord& r) { return r.area_mines_total; });
     d["cc_lambda"] = col([](const StepRecord& r) { return r.cc_lambda; });
     d["cc_hat"] = col([](const StepRecord& r) { return r.cc_hat; });
+    d["choice"] = col([](const StepRecord& r) { return r.choice; });
     return d;
 }
 
@@ -172,6 +173,17 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("dest_samples", &Config::dest_samples)
         .def_readwrite("dest_area_targets", &Config::dest_area_targets)
         .def_readwrite("dest_frontier_targets", &Config::dest_frontier_targets)
+        .def_readwrite("dest_sweep", &Config::dest_sweep)
+        .def_readwrite("abs_region", &Config::abs_region)
+        .def_readwrite("abs_sims", &Config::abs_sims)
+        .def_readwrite("abs_scenarios", &Config::abs_scenarios)
+        .def_readwrite("abs_depth", &Config::abs_depth)
+        .def_readwrite("abs_macro_len", &Config::abs_macro_len)
+        .def_readwrite("abs_regions_k", &Config::abs_regions_k)
+        .def_readwrite("abs_ucb_c", &Config::abs_ucb_c)
+        .def_readwrite("abs_reloc", &Config::abs_reloc)
+        .def_readwrite("abs_commit", &Config::abs_commit)
+        .def_readwrite("abs_shield_paths", &Config::abs_shield_paths)
         .def_readwrite("inspect", &Config::inspect)
         .def_readwrite("id_radius", &Config::id_radius)
         .def_readwrite("id_acc", &Config::id_acc)
@@ -202,7 +214,8 @@ PYBIND11_MODULE(_core, mod) {
                                   "world_mines", "world_objects", "mcts_cc", "cc_budget", "path_risk_weight", "path_block",
                                   "mission", "home_size", "area_r0", "area_r1", "area_c0", "area_c1", "clear_target",
                                   "declare_p", "lambda_clear", "lambda_move", "mission_reward", "dest_horizon", "dest_samples",
-                                  "dest_area_targets", "dest_frontier_targets", "inspect", "id_radius", "id_acc"})
+                                  "dest_area_targets", "dest_frontier_targets", "dest_sweep", "abs_region", "abs_sims", "abs_scenarios", "abs_depth", "abs_macro_len",
+                                  "abs_regions_k", "abs_ucb_c", "abs_reloc", "abs_commit", "abs_shield_paths", "inspect", "id_radius", "id_acc"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
             return d;

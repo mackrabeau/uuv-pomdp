@@ -64,6 +64,8 @@ void Config::validate() const {
         throw std::invalid_argument("id_radius >= 0, id_acc in (0,1]");
     if (dest_horizon < 1 || dest_samples < 1 || dest_area_targets < 0 || dest_frontier_targets < 0)
         throw std::invalid_argument("dest_horizon, dest_samples >= 1; dest targets >= 0");
+    if (abs_region < 1 || abs_sims < 1 || abs_scenarios < 1 || abs_depth < 1 || abs_macro_len < 1 || abs_regions_k < 0 || abs_ucb_c < 0)
+        throw std::invalid_argument("abs_region, abs_sims, abs_scenarios, abs_depth, abs_macro_len >= 1; abs_regions_k, abs_ucb_c >= 0");
     if (mission) {
         if (home_size < 1 || home_size >= n) throw std::invalid_argument("home_size must be in [1, n)");
         if (p0 / n >= home_size || p0 % n >= home_size) throw std::invalid_argument("p0 must lie in the home square");

@@ -555,6 +555,19 @@ static void test_mission() {
           L.t, L.clearance);
     CHECK((int)ep.log().size() - 1 < c.horizon, "episode should end early on return");
     CHECK(L.c_term == -c.mission_reward, "terminal reward missing");
+    // abstract (macro-action) planner completes the same empty-world mission
+    for (bool reloc : {true, false}) {
+        Config ca = c;
+        ca.abs_reloc = reloc;
+        Episode ea(ca, "rbpf", "abstract", 4);
+        ea.run();
+        const auto& La = ea.log().back();
+        CHECK(ea.complete() && La.complete, "abstract (reloc=%d) did not complete (t=%d, clearance %g)", (int)reloc,
+              La.t, La.clearance);
+        bool kinds_ok = true;
+        for (const auto& s : ea.log()) kinds_ok &= s.choice == -1 || s.choice == 1 || (s.choice >= 5 && s.choice <= 9);
+        CHECK(kinds_ok, "abstract logged a non-macro choice code");
+    }
 }
 
 int main() {

@@ -15,7 +15,9 @@ Inside `core/src/`: `model.cpp` (grid, motion, sensors, mission area),
 `belief.cpp` (exact, factored and particle filters; information and safety
 costs), `episode.cpp` (one run and its metrics), `evaluator.cpp` (value net).
 Planners have one file each: `baselines.cpp` (random, lawnmower),
-`receding_horizon.cpp` (greedy, rh), `mcts.cpp`, `destination.cpp` (dest).
+`receding_horizon.cpp` (greedy, rh), `mcts.cpp`, `destination.cpp` (dest),
+`abstract.cpp` (abstract: MCTS over macro-actions such as go to a region,
+clear a region, go home, relocalize, inspect).
 `policy.cpp` holds what they share (shield, safe paths, sweep lanes) and the
 factory that builds a planner from its name.
 

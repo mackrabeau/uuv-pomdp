@@ -38,14 +38,16 @@ public:
             int first = -1;                           // first action
             std::vector<int> targets;                 // waypoints in order (empty: a single move)
             std::vector<std::vector<double>> fields;  // safe cost-to-go to each waypoint
+            int kind = 0;                             // see Policy::last_choice
         };
         std::vector<Cand> cands;
         for (int a = 0; a < m_.active_actions(); ++a) cands.push_back({a, {}, {}});
 
         // a route of waypoints; the first step is the allowed action that
         // lowers the cost-to-go to the first waypoint most
-        auto add_route = [&](const std::vector<int>& route) {
+        auto add_route = [&](const std::vector<int>& route, int kind) {
             Cand cd;
+            cd.kind = kind;
             for (int t : route) {
                 if (t < 0 || (cd.targets.empty() && t == est)) continue;
                 std::vector<double> f = safe_distance_field(m_, cells, t);
@@ -76,24 +78,24 @@ public:
         };
 
         if (m_.mission()) {
-            if (!m_.in_home(est)) add_route({nearest_cell(m_, est, m_.home_cells())});
+            if (!m_.in_home(est)) add_route({nearest_cell(m_, est, m_.home_cells())}, 1);
             std::vector<int> todo;
             for (int k : m_.area_cells())
                 if (uncleared(fb, k)) todo.push_back(k);
-            for (int t : spread(todo, c.dest_area_targets)) add_route({t});
+            for (int t : spread(todo, c.dest_area_targets)) add_route({t}, 2);
             // sweep option: the area's lanes from the current lane end on
             // (progress kept across steps; restarts after a full pass)
-            if (!todo.empty() && !sweep_.empty()) {
+            if (c.dest_sweep && !todo.empty() && !sweep_.empty()) {
                 if (sweep_idx_ < sweep_.size() && est == sweep_[sweep_idx_]) ++sweep_idx_;
                 if (sweep_idx_ >= sweep_.size()) sweep_idx_ = 0;
-                add_route(std::vector<int>(sweep_.begin() + sweep_idx_, sweep_.end()));
+                add_route(std::vector<int>(sweep_.begin() + sweep_idx_, sweep_.end()), 3);
             }
         }
         if (c.dest_frontier_targets > 0) {
             std::vector<int> fr;
             for (int k = 0; k < m_.num_cells; ++k)
                 if (!m_.in_area(k) && fb.cell_entropy(k) >= 0.5 * h0_) fr.push_back(k);
-            for (int t : spread(fr, c.dest_frontier_targets)) add_route({t});
+            for (int t : spread(fr, c.dest_frontier_targets)) add_route({t}, 4);
         }
 
         // score every candidate with common random numbers
@@ -112,9 +114,11 @@ public:
             const double q = acc / c.dest_samples;
             if (q < bestq) bestq = q, best = (int)ci;
         }
+        last_choice_ = best >= 0 ? cands[best].kind : -1;
         return best >= 0 ? cands[best].first : least_risky(m_, rs);
     }
     const char* name() const override { return "dest"; }
+    int last_choice() const override { return last_choice_; }
 
 private:
     // an area cell still to clear: not declared a mine, and its share of the
@@ -196,6 +200,7 @@ private:
     double deficit_ = 0;  // per-cell share of -log(clear_target)
     std::vector<int> sweep_;
     size_t sweep_idx_ = 0;
+    int last_choice_ = -1;
 };
 
 }  // namespace
