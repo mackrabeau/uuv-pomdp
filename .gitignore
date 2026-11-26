@@ -32,8 +32,8 @@ CLAUDE.md
 CLAUDE.local.md
 MISTAKES.md
 
-/paper/paper.md
-/paper/paper_plan.md
-
-
 /research_notes/
+
+# LaTeX build artifacts
+/paper/latex/main.*
+!/paper/latex/main.tex
