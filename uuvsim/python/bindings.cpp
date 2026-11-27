@@ -174,6 +174,9 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("dest_area_targets", &Config::dest_area_targets)
         .def_readwrite("dest_frontier_targets", &Config::dest_frontier_targets)
         .def_readwrite("dest_sweep", &Config::dest_sweep)
+        .def_readwrite("dest_base", &Config::dest_base)
+        .def_readwrite("abs_inspect_cluster", &Config::abs_inspect_cluster)
+        .def_readwrite("abs_reloc_hpos", &Config::abs_reloc_hpos)
         .def_readwrite("abs_region", &Config::abs_region)
         .def_readwrite("abs_sims", &Config::abs_sims)
         .def_readwrite("abs_scenarios", &Config::abs_scenarios)
@@ -215,7 +218,8 @@ PYBIND11_MODULE(_core, mod) {
                                   "mission", "home_size", "area_r0", "area_r1", "area_c0", "area_c1", "clear_target",
                                   "declare_p", "lambda_clear", "lambda_move", "mission_reward", "dest_horizon", "dest_samples",
                                   "dest_area_targets", "dest_frontier_targets", "dest_sweep", "abs_region", "abs_sims", "abs_scenarios", "abs_depth", "abs_macro_len",
-                                  "abs_regions_k", "abs_ucb_c", "abs_reloc", "abs_commit", "abs_shield_paths", "inspect", "id_radius", "id_acc"})
+                                  "abs_regions_k", "abs_ucb_c", "abs_reloc", "abs_commit", "abs_shield_paths", "dest_base",
+                                  "abs_inspect_cluster", "abs_reloc_hpos", "inspect", "id_radius", "id_acc"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
             return d;

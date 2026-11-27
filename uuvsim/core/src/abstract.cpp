@@ -16,6 +16,11 @@
 //   Scan        stay one step (sonar)
 //   Inspect     walk next to the nearest area cell that the sonar has looked
 //               at but not cleared, then inspect once (cfg.inspect)
+//   InspectCluster (abs_inspect_cluster, default off): the same, but keeps
+//               going: after each inspect it retargets to the nearest
+//               seen-but-uncleared area cell of the same region, until none
+//               is left (cleared or declared) or abs_macro_len steps
+// Relocalize is offered only when H_pos > abs_reloc_hpos (0: always).
 // Regions are abs_region x abs_region blocks; the root offers Go for the
 // abs_regions_k regions with the most sensing value per distance.
 // abs_commit: a chosen travel macro runs to its end before the next search
@@ -41,8 +46,8 @@ namespace uuv {
 
 namespace {
 
-enum Kind { GO = 0, HOME = 1, RELOC = 2, SCAN = 3, INSPECT = 4, CLEAR = 5 };
-constexpr int kChoice[] = {5, 1, 6, 7, 8, 9};  // Policy::last_choice codes
+enum Kind { GO = 0, HOME = 1, RELOC = 2, SCAN = 3, INSPECT = 4, CLEAR = 5, ICLUSTER = 6 };
+constexpr int kChoice[] = {5, 1, 6, 7, 8, 9, 10};  // Policy::last_choice codes
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
 struct Scenario {
@@ -52,7 +57,7 @@ struct Scenario {
 
 struct Macro {
     int kind;
-    int region = -1;  // GO / CLEAR
+    int region = -1;  // GO / CLEAR / ICLUSTER
 };
 
 // where a macro goes, decided on a belief: the target cell and the safe
@@ -100,9 +105,14 @@ public:
         // consistent across simulations)
         macros_.clear();
         if (m_.mission()) macros_.push_back({HOME});
-        if (c.abs_reloc) macros_.push_back({RELOC});
+        if (c.abs_reloc && (c.abs_reloc_hpos <= 0 || shannon_pos(fb.pos_marginal()) > c.abs_reloc_hpos))
+            macros_.push_back({RELOC});
         macros_.push_back({SCAN});
         if (c.inspect) macros_.push_back({INSPECT});
+        if (c.inspect && c.abs_inspect_cluster) {
+            const int cell = inspect_cell(fb, est, -1);
+            if (cell >= 0) macros_.push_back({ICLUSTER, reg_of_[cell]});
+        }
         {
             const std::vector<double> v = sense_value(fb);
             const std::vector<double> reach = field_to(fb, est);
@@ -176,9 +186,12 @@ public:
         if (best < 0) return least_risky(m_, rs);
         const Plan& bp = root_plan_[best];
         const bool travel = bp.ok && !bp.field.empty();
-        commit_.active = c.abs_commit && travel;
+        const bool cluster = macros_[best].kind == ICLUSTER;
+        commit_.active = c.abs_commit && (travel || cluster);
         commit_.target = bp.target;
         commit_.inspect = bp.inspect;
+        commit_.cluster = cluster;
+        commit_.region = macros_[best].region;
         commit_.steps = 1;
         commit_.max_len = macros_[best].kind == HOME ? home_len() : c.abs_macro_len;
         commit_.choice = last_choice_;
@@ -283,15 +296,20 @@ private:
     // Inspect target: next to (within id_radius of) the nearest area cell
     // the sonar has looked at (entropy below half the prior's) but that is
     // still uncleared and not declared
-    Plan inspect_plan(const FactoredBelief& b, int est) const {
+    // the nearest such cell (region >= 0: only in that region); -1 if none
+    int inspect_cell(const FactoredBelief& b, int est, int region) const {
+        int cell = -1;
+        for (int k : m_.area_cells())
+            if ((region < 0 || reg_of_[k] == region) && uncleared(b, k) && b.cell_entropy(k) < 0.5 * h0_ &&
+                (cell < 0 || chebyshev(m_, est, k) < chebyshev(m_, est, cell)))
+                cell = k;
+        return cell;
+    }
+    Plan inspect_plan(const FactoredBelief& b, int est, int region = -1) const {
         Plan p;
         const auto& cells = b.cell_marginals();
         const int rad = std::max(1, m_.cfg().id_radius);
-        int cell = -1;
-        for (int k : m_.area_cells())
-            if (uncleared(b, k) && b.cell_entropy(k) < 0.5 * h0_ &&
-                (cell < 0 || chebyshev(m_, est, k) < chebyshev(m_, est, cell)))
-                cell = k;
+        const int cell = inspect_cell(b, est, region);
         if (cell < 0) return p;
         p.inspect = true;
         p.ok = true;
@@ -319,6 +337,9 @@ private:
                 return p;
             case INSPECT:
                 p = inspect_plan(b, est);
+                break;
+            case ICLUSTER:
+                p = inspect_plan(b, est, mc.region);
                 break;
             case HOME:
                 p.ok = true;
@@ -369,7 +390,13 @@ private:
     int continue_commit(const FactoredBelief& b, const RootSafety& rs, int est) {
         if (commit_.steps >= commit_.max_len) return -1;
         int a = -1;
-        if (est == commit_.target) {
+        if (commit_.cluster) {  // retarget every step (the nearest cell of the region still to inspect)
+            const Plan p = plan(b, {ICLUSTER, commit_.region});
+            if (!p.ok) return -1;  // region done
+            a = first_action(b, p);
+            if (a == m_.stay_action()) return -1;
+            if (!rs.allowed[a]) a = allowed_step(est, p, rs);
+        } else if (est == commit_.target) {
             if (!commit_.inspect) return -1;
             a = Model::num_actions - 1;
             commit_.max_len = 0;  // inspect once, then replan
@@ -396,6 +423,7 @@ private:
     double run_macro(FactoredBelief& b, Scenario& w, double& I, const Macro& mc, const Plan* given, int forced_first,
                      double forced_safe, Rng& r, int& steps, bool& done) const {
         const Config& c = m_.cfg();
+        if (mc.kind == ICLUSTER) return run_cluster(b, w, I, mc, given, forced_first, forced_safe, r, steps, done);
         Plan local;
         if (!given) local = plan(b, mc);
         const Plan& p = given ? *given : local;
@@ -441,6 +469,53 @@ private:
             }
             disc *= c.beta;
             if (p.inspect && a == Model::num_actions - 1) break;  // inspected: macro over
+        }
+        return total;
+    }
+
+    // InspectCluster in a simulation: walk to the plan target, inspect, then
+    // retarget (nearest seen-but-uncleared area cell of the region) until
+    // none is left or abs_macro_len steps
+    double run_cluster(FactoredBelief& b, Scenario& w, double& I, const Macro& mc, const Plan* given, int forced_first,
+                       double forced_safe, Rng& r, int& steps, bool& done) const {
+        const Config& c = m_.cfg();
+        const int inspect_a = Model::num_actions - 1;
+        Plan p = given ? *given : plan(b, mc);
+        double total = 0, disc = 1;
+        steps = 0;
+        done = false;
+        while (steps < c.abs_macro_len) {
+            int a;
+            if (steps == 0 && forced_first >= 0) {
+                a = forced_first;
+            } else if (!p.ok) {
+                if (steps > 0) break;  // region done
+                a = m_.stay_action();
+            } else {
+                const int est = b.map_position();
+                if (p.field.empty() || est == p.target) {
+                    a = inspect_a;
+                } else {
+                    a = first_action(b, p);
+                    if (a == m_.stay_action() && steps > 0) break;  // stuck on the field
+                }
+            }
+            const double cs = (steps == 0 && forced_first >= 0) ? forced_safe : b.safety(a);
+            const int attempt = m_.sample_next(w.pos, a, r);
+            if (!(m_.blocks() && attempt != w.pos && w.map[attempt] == Model::kObject)) w.pos = attempt;
+            const Obs y = m_.sample_observation(w.map, w.pos, r, m_.sensor_of(a));
+            b.update(a, y, r);
+            const double I2 = b.potential();
+            total += disc * (cs + (I2 - I));
+            I = I2;
+            ++steps;
+            if (mission_done(b)) {
+                total -= disc * c.mission_reward;
+                done = true;
+                break;
+            }
+            disc *= c.beta;
+            if (a == inspect_a) p = plan(b, mc);  // retarget after each inspect
         }
         return total;
     }
@@ -543,8 +618,8 @@ private:
     std::vector<Node> nodes_;
     int last_choice_ = -1;
     struct {
-        bool active = false, inspect = false;
-        int target = -1, steps = 0, max_len = 0, choice = -1;
+        bool active = false, inspect = false, cluster = false;
+        int target = -1, steps = 0, max_len = 0, choice = -1, region = -1;
     } commit_;
 };
 

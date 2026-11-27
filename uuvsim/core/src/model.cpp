@@ -64,6 +64,7 @@ void Config::validate() const {
         throw std::invalid_argument("id_radius >= 0, id_acc in (0,1]");
     if (dest_horizon < 1 || dest_samples < 1 || dest_area_targets < 0 || dest_frontier_targets < 0)
         throw std::invalid_argument("dest_horizon, dest_samples >= 1; dest targets >= 0");
+    if (dest_base < 0 || dest_base > 2) throw std::invalid_argument("dest_base must be 0 (base_action), 1 (stay) or 2 (random)");
     if (abs_region < 1 || abs_sims < 1 || abs_scenarios < 1 || abs_depth < 1 || abs_macro_len < 1 || abs_regions_k < 0 || abs_ucb_c < 0)
         throw std::invalid_argument("abs_region, abs_sims, abs_scenarios, abs_depth, abs_macro_len >= 1; abs_regions_k, abs_ucb_c >= 0");
     if (mission) {

@@ -159,6 +159,7 @@ struct Config {
     int dest_area_targets = 5;
     int dest_frontier_targets = 2;
     bool dest_sweep = true;  // offer the area's sweep lanes as a candidate (ablation switch)
+    int dest_base = 0;       // rollout default after the waypoints: 0 base_action, 1 stay, 2 random move (ablation)
 
     // ==== abstract (macro-action) planner ("abstract") ====
     // Open-loop MCTS over macro-action sequences: Go(region), GoHome,
@@ -176,6 +177,8 @@ struct Config {
     bool abs_reloc = true;   // offer Relocalize (ablation switch)
     bool abs_shield_paths = true;  // routes avoid cells the shield would refuse (needs shield_delta > 0)
     bool abs_commit = true;  // run a chosen macro to its end before replanning (PUMA); false = replan every step
+    bool abs_inspect_cluster = false;  // offer InspectCluster: inspect the nearest seen-but-uncleared area cells of one region until cleared / declared
+    double abs_reloc_hpos = 0.0;       // offer Relocalize only when H_pos (nats) exceeds this (0: always)
 
     // ==== leaf evaluation ====
     std::string eval = "none";  // none | net

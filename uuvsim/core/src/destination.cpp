@@ -7,6 +7,10 @@
 // steps (common random numbers across options): follow the option's
 // waypoints along safe paths, then the default behaviour (base_action).
 // The first action of the cheapest option is executed; replanned every step.
+// dest_base (ablation): the rollout default after the waypoints, 0 base_action
+// (default), 1 stay, 2 a uniformly random move.
+// Policy "base" (ablation): executes base_action itself every step (shield
+// filtered, least_risky fallback): the base policy of the rollout algorithm.
 
 #include <algorithm>
 
@@ -18,7 +22,7 @@ namespace {
 
 class DestinationPolicy final : public Policy {
 public:
-    explicit DestinationPolicy(const Model& m) : m_(m), h0_(prior_entropy(m)) {
+    DestinationPolicy(const Model& m, bool base_only) : m_(m), h0_(prior_entropy(m)), base_only_(base_only) {
         if (m.mission() && !m.area_cells().empty()) {
             deficit_ = -std::log(m.cfg().clear_target) / (double)m.area_cells().size();
             sweep_ = lane_waypoints(m, m.area_r0(), m.area_r1(), m.area_c0(), m.area_c1());
@@ -33,6 +37,13 @@ public:
         const RootSafety rs = root_safety(m_, b, fb);
         const int est = fb.map_position();
         const auto& cells = fb.cell_marginals();
+        if (base_only_) {  // the base policy alone
+            const int a = base_action(fb);
+            last_choice_ = 0;
+            if (rs.allowed[a]) return a;
+            last_choice_ = -1;
+            return least_risky(m_, rs);
+        }
 
         struct Cand {
             int first = -1;                           // first action
@@ -117,7 +128,7 @@ public:
         last_choice_ = best >= 0 ? cands[best].kind : -1;
         return best >= 0 ? cands[best].first : least_risky(m_, rs);
     }
-    const char* name() const override { return "dest"; }
+    const char* name() const override { return base_only_ ? "base" : "dest"; }
     int last_choice() const override { return last_choice_; }
 
 private:
@@ -178,7 +189,9 @@ private:
                     }
                     if (a == m_.stay_action()) k = targets.size(), a = -1;  // stuck: give up the route
                 }
-                if (a < 0) a = base_action(b);
+                if (a < 0) a = c.dest_base == 0   ? base_action(b)
+                               : c.dest_base == 1 ? m_.stay_action()
+                                                  : (int)r.below(Model::num_actions - 1);  // a move (not inspect)
             }
             const double cs = step == 0 ? first_safe : b.safety(a);
             const Obs y = b.sample_observation(a, r);
@@ -201,10 +214,12 @@ private:
     std::vector<int> sweep_;
     size_t sweep_idx_ = 0;
     int last_choice_ = -1;
+    bool base_only_ = false;
 };
 
 }  // namespace
 
-std::unique_ptr<Policy> make_dest_policy(const Model& m) { return std::make_unique<DestinationPolicy>(m); }
+std::unique_ptr<Policy> make_dest_policy(const Model& m) { return std::make_unique<DestinationPolicy>(m, false); }
+std::unique_ptr<Policy> make_base_policy(const Model& m) { return std::make_unique<DestinationPolicy>(m, true); }
 
 }  // namespace uuv

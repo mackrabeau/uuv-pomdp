@@ -568,6 +568,30 @@ static void test_mission() {
         for (const auto& s : ea.log()) kinds_ok &= s.choice == -1 || s.choice == 1 || (s.choice >= 5 && s.choice <= 9);
         CHECK(kinds_ok, "abstract logged a non-macro choice code");
     }
+    // abstract with InspectCluster + H_pos-gated Relocalize, and the base
+    // policy alone (base_action), complete it too
+    {
+        Config ca = c;
+        ca.inspect = true;
+        ca.abs_inspect_cluster = true;
+        ca.abs_reloc_hpos = 0.3;
+        Episode ea(ca, "rbpf", "abstract", 4);
+        ea.run();
+        CHECK(ea.complete(), "abstract (inspect cluster) did not complete (t=%d)", ea.log().back().t);
+        bool kinds_ok = true;
+        for (const auto& s : ea.log()) kinds_ok &= s.choice == -1 || s.choice == 1 || (s.choice >= 5 && s.choice <= 10);
+        CHECK(kinds_ok, "abstract (inspect cluster) logged a non-macro choice code");
+        Episode eb(c, "rbpf", "base", 4);
+        eb.run();
+        CHECK(eb.complete(), "base policy did not complete (t=%d)", eb.log().back().t);
+        for (int db : {1, 2}) {
+            Config cd = c;
+            cd.dest_base = db;
+            Episode ed(cd, "rbpf", "dest", 4);
+            ed.run();  // must run; completion not required for the degraded defaults
+            CHECK(!ed.log().empty(), "dest (dest_base=%d) produced no log", db);
+        }
+    }
 }
 
 int main() {
