@@ -11,6 +11,8 @@
 // (default), 1 stay, 2 a uniformly random move.
 // Policy "base" (ablation): executes base_action itself every step (shield
 // filtered, least_risky fallback): the base policy of the rollout algorithm.
+// Policy "base_safe": the same targets, but walked along the safe path
+// (safe_distance_field, shield filtered) instead of the straight-line step.
 
 #include <algorithm>
 
@@ -22,7 +24,7 @@ namespace {
 
 class DestinationPolicy final : public Policy {
 public:
-    DestinationPolicy(const Model& m, bool base_only) : m_(m), h0_(prior_entropy(m)), base_only_(base_only) {
+    DestinationPolicy(const Model& m, int base_only) : m_(m), h0_(prior_entropy(m)), base_only_(base_only) {
         if (m.mission() && !m.area_cells().empty()) {
             deficit_ = -std::log(m.cfg().clear_target) / (double)m.area_cells().size();
             sweep_ = lane_waypoints(m, m.area_r0(), m.area_r1(), m.area_c0(), m.area_c1());
@@ -38,8 +40,17 @@ public:
         const int est = fb.map_position();
         const auto& cells = fb.cell_marginals();
         if (base_only_) {  // the base policy alone
-            const int a = base_action(fb);
+            int tgt = -1;
+            int a = base_action(fb, &tgt);
             last_choice_ = 0;
+            if (base_only_ == 2 && tgt >= 0) {  // base_safe: down the safe path to the same target
+                const std::vector<double> f = safe_distance_field(m_, cells, tgt);
+                int bestf = -1;
+                for (int x = 0; x < Model::num_actions; ++x)
+                    if (rs.allowed[x] && f[m_.tau(est, x)] < f[est] && (bestf < 0 || f[m_.tau(est, x)] < f[m_.tau(est, bestf)]))
+                        bestf = x;
+                if (bestf >= 0) return bestf;
+            }
             if (rs.allowed[a]) return a;
             last_choice_ = -1;
             return least_risky(m_, rs);
@@ -128,7 +139,7 @@ public:
         last_choice_ = best >= 0 ? cands[best].kind : -1;
         return best >= 0 ? cands[best].first : least_risky(m_, rs);
     }
-    const char* name() const override { return base_only_ ? "base" : "dest"; }
+    const char* name() const override { return base_only_ == 2 ? "base_safe" : base_only_ ? "base" : "dest"; }
     int last_choice() const override { return last_choice_; }
 
 private:
@@ -142,12 +153,13 @@ private:
 
     // default behaviour inside rollouts: go home once cleared; else head for
     // the nearest area cell still to clear; else the nearest unexplored cell
-    int base_action(const FactoredBelief& b) const {
+    int base_action(const FactoredBelief& b, int* tgt = nullptr) const {
         const int est = b.map_position();
         int target = -1, bd = std::numeric_limits<int>::max();
         auto consider = [&](int k) {  // nearest cell other than est
             const int d = chebyshev(m_, est, k);
             if (d > 0 && d < bd) bd = d, target = k;
+            if (tgt) *tgt = target;
         };
         if (m_.mission()) {
             if (area_cleared(b)) {
@@ -214,12 +226,14 @@ private:
     std::vector<int> sweep_;
     size_t sweep_idx_ = 0;
     int last_choice_ = -1;
-    bool base_only_ = false;
+    int base_only_ = 0;  // 1 base, 2 base_safe
 };
 
 }  // namespace
 
-std::unique_ptr<Policy> make_dest_policy(const Model& m) { return std::make_unique<DestinationPolicy>(m, false); }
-std::unique_ptr<Policy> make_base_policy(const Model& m) { return std::make_unique<DestinationPolicy>(m, true); }
+std::unique_ptr<Policy> make_dest_policy(const Model& m) { return std::make_unique<DestinationPolicy>(m, 0); }
+std::unique_ptr<Policy> make_base_policy(const Model& m, bool safe) {
+    return std::make_unique<DestinationPolicy>(m, safe ? 2 : 1);
+}
 
 }  // namespace uuv

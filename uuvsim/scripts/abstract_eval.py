@@ -54,6 +54,7 @@ BUDGET = [("dest", "dest", {}),
 # defaults, single moves only (no area / frontier / sweep candidates)
 DEST = [("dest", "dest", {}),
         ("base policy alone", "base", {}),
+        ("base policy, safe paths", "base_safe", {}),
         ("dest, rollout default = stay", "dest", {"dest_base": 1}),
         ("dest, rollout default = random move", "dest", {"dest_base": 2}),
         ("dest, single moves only", "dest", {"dest_area_targets": 0, "dest_frontier_targets": 0, "dest_sweep": False})]
@@ -80,7 +81,7 @@ def metrics(logs, secs, pol="abstract"):
     t_end = np.array([len(l["t"]) - 1 for l in logs], float)
     choice = np.concatenate([l["choice"][1:] for l in logs]).astype(int)
     action = np.concatenate([l["action"][1:] for l in logs]).astype(int)
-    labels = KINDS if pol in ("dest", "base") else MACROS
+    labels = KINDS if pol in ("dest", "base", "base_safe") else MACROS
     insp = action == INSPECT
     return {
         "success": succ.tolist(),
@@ -168,7 +169,7 @@ def main():
             md.append(f"| {name} | {100 * r['inspect_share']:.1f} % | {by or '—'} |")
         md.append("")
         for title, pols, labels in (("Winning macro per step (share of steps):", ("abstract",), MACROS),
-                                    ("Winning dest candidate per step (share of steps):", ("dest", "base"), KINDS)):
+                                    ("Winning dest candidate per step (share of steps):", ("dest", "base", "base_safe"), KINDS)):
             names = [n for n, pol, _ in VARIANTS if pol in pols]
             if not names:
                 continue

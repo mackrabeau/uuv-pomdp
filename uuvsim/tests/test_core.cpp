@@ -584,6 +584,9 @@ static void test_mission() {
         Episode eb(c, "rbpf", "base", 4);
         eb.run();
         CHECK(eb.complete(), "base policy did not complete (t=%d)", eb.log().back().t);
+        Episode es(c, "rbpf", "base_safe", 4);
+        es.run();
+        CHECK(es.complete(), "base_safe policy did not complete (t=%d)", es.log().back().t);
         for (int db : {1, 2}) {
             Config cd = c;
             cd.dest_base = db;

@@ -188,7 +188,7 @@ int frontier_action(const FactoredBelief& b, double eps, Rng& rng) {
     return pick;
 }
 
-std::vector<std::string> policy_kinds() { return {"random", "lawnmower", "greedy", "rh", "mcts", "dest", "base", "abstract"}; }
+std::vector<std::string> policy_kinds() { return {"random", "lawnmower", "greedy", "rh", "mcts", "dest", "base", "base_safe", "abstract"}; }
 
 std::unique_ptr<Policy> make_policy(const std::string& kind, const Model& m) {
     if (kind == "random") return make_random_policy(m);
@@ -197,9 +197,10 @@ std::unique_ptr<Policy> make_policy(const std::string& kind, const Model& m) {
     if (kind == "rh") return make_rh_policy(m, m.cfg().rh_depth, "rh");
     if (kind == "mcts") return make_mcts_policy(m);
     if (kind == "dest") return make_dest_policy(m);
-    if (kind == "base") return make_base_policy(m);
+    if (kind == "base") return make_base_policy(m, false);
+    if (kind == "base_safe") return make_base_policy(m, true);
     if (kind == "abstract") return make_abstract_policy(m);
-    throw std::invalid_argument("unknown policy: " + kind + " (random | lawnmower | greedy | rh | mcts | dest | base | abstract)");
+    throw std::invalid_argument("unknown policy: " + kind + " (random | lawnmower | greedy | rh | mcts | dest | base | base_safe | abstract)");
 }
 
 }  // namespace uuv
