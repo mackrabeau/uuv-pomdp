@@ -148,7 +148,7 @@ run per policy grouped as one experiment. `--set key=value` overrides any
 ## Viewer
 
 ```
-uuv_viz [--policy mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
+uuv_viz [--policy dest|mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
   [--seed 1] [--speed 8] [--n 30 --slip 0.2 --q 0.95,0.025,0.025 ...]
         [--value_net models/value_best.bin --rh_depth 1]   # learned evaluator
 ```
@@ -169,6 +169,20 @@ grid on average. Omitting `--q` keeps the default uniform prior.
 
 Any `Config` field can be passed as `--field value`, for example `--info rao`
 or `--known_position 1`.
+
+Report figures: `--figure 1` draws only the two maps, the legends and a
+one-line caption (no side panel), and `--screenshot out.png --auto_steps T`
+saves step T (or the last step, if the episode ends earlier) and exits.
+`--scale 2` (the default) exports at 2x the logical size, so `--width 1200`
+gives 2400x1408. Other options: `--view mixture|pmine|pobject|entropy`,
+`--truth 1`, `--caption 0`, `--font file.ttf`. The mission figures in
+`paper/latex/figures/viewer_mission_*.png` come from:
+
+```
+uuv_viz --figure 1 --policy dest --mission 1 --lambda_move 0.5 --r 3 --slip 0.1
+  --stay_no_slip 1 --info shannon --shield_delta 0.02 --objects_block 0
+  --q 0.9,0.05,0.05 --screenshot viewer_mission_t90.png --auto_steps 90
+```
 
 ## Safety
 
@@ -228,6 +242,8 @@ bit-identical across MSVC, clang and gcc.
 
 ## Snapshots
 
-Viewer (MCTS, n=20, t=60) | policy comparison (16 seeds; before the strike cost, rerun) | filter error vs exact (n=4)
+Viewer (dest, clearance mission, n=20, t=90) | policy comparison (sparse setup, 16 seeds, 2026-11-27) | filter error vs exact (n=4)
 ---|---|---
 ![](docs/viewer.png) | ![](docs/policy_comparison_n20.png) | ![](docs/filter_error_n4.png)
+
+Every figure in `docs/` and the command that regenerates it: [docs/README.md](docs/README.md).

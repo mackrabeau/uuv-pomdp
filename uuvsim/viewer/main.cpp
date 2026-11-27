@@ -3,12 +3,19 @@
 // Left: the true world (mines, objects, the UUV, its sensor footprint, trail).
 // Right: what the UUV believes -- each cell shaded by its label marginals,
 // plus the cloud of position hypotheses (particles).
+// In a clearance mission the home square and the channel are outlined on both.
 //
 // The simulation runs on a worker thread so planning never stalls the UI.
+// Everything is drawn into an offscreen texture at 2x and box-filtered down,
+// so the window is anti-aliased and screenshots can be exported at any scale.
 //
-//   uuv_viz [--policy mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
+//   uuv_viz [--policy dest|mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
 //           [--seed 1] [--speed 8] [--<any Config field> value ...]
-//   headless capture (used for testing):  --screenshot out.png --auto_steps 60
+//   report figure (two maps + legend, no side panel):
+//           --figure 1 [--width 1200] [--scale 2] [--caption 1]
+//   headless capture:  --screenshot out.png --auto_steps 60
+//   belief view / overlay at start: --view mixture|pmine|pobject|entropy  --truth 1
+//   font: --font path/to/font.ttf (default: Segoe UI / Arial / DejaVu Sans)
 //
 // Keys: SPACE play/pause   RIGHT step   R restart   N new map   P policy
 //       F filter   K known-position   M belief view   T truth overlay
@@ -16,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -32,21 +40,24 @@
 namespace {
 
 // ---------------------------------------------------------------- palette
-const Color kBgTop = {11, 26, 46, 255};
-const Color kBgBottom = {5, 13, 25, 255};
-const Color kPanel = {15, 34, 56, 255};
-const Color kPanelEdge = {35, 62, 92, 255};
-const Color kText = {232, 238, 245, 255};
-const Color kText2 = {159, 179, 200, 255};
-const Color kText3 = {104, 126, 150, 255};
-const Color kWater = {24, 72, 120, 255};
-const Color kWaterDeep = {17, 52, 92, 255};
-const Color kMine = {227, 73, 72, 255};
-const Color kObject = {217, 181, 122, 255};
-const Color kUnknown = {84, 96, 112, 255};
-const Color kSensor = {95, 212, 255, 255};
-const Color kUUV = {255, 207, 63, 255};
-const Color kGood = {27, 175, 122, 255};
+// Light, print-friendly. Mine = red, object = blue (distinguishable in
+// grayscale and for red-green colour blindness), unsure = neutral gray.
+const Color kBg = {255, 255, 255, 255};
+const Color kInk = {33, 37, 41, 255};
+const Color kInk2 = {87, 95, 105, 255};
+const Color kInk3 = {134, 142, 150, 255};
+const Color kRule = {206, 212, 218, 255};
+const Color kGridLine = {226, 230, 234, 255};
+const Color kWater = {250, 251, 252, 255};
+const Color kMine = {200, 55, 45, 255};
+const Color kObject = {46, 104, 170, 255};
+const Color kUnknown = {172, 177, 184, 255};
+const Color kSensor = {0, 140, 140, 255};
+const Color kUUV = {25, 28, 32, 255};
+const Color kEstimate = {230, 145, 0, 255};
+const Color kHome = {40, 140, 80, 255};
+const Color kArea = {60, 66, 74, 255};
+const Color kGood = {40, 140, 80, 255};
 
 Color lerp(Color a, Color b, float t) {
     t = std::clamp(t, 0.0f, 1.0f);
@@ -54,13 +65,48 @@ Color lerp(Color a, Color b, float t) {
             (unsigned char)(a.b + (b.b - a.b) * t), (unsigned char)(a.a + (b.a - a.a) * t)};
 }
 
+// ---------------------------------------------------------------- text
+Font g_font;
+
+void load_font(const std::string& user_path) {
+    std::vector<int> cps;
+    for (int c = 32; c < 127; ++c) cps.push_back(c);
+    for (int c : {0x00B7, 0x2013, 0x2014, 0x2265, 0x2264, 0x00D7}) cps.push_back(c);
+    std::vector<std::string> paths;
+    if (!user_path.empty()) paths.push_back(user_path);
+    paths.insert(paths.end(), {"C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
+                               "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                               "/usr/share/fonts/TTF/DejaVuSans.ttf", "/Library/Fonts/Arial.ttf",
+                               "/System/Library/Fonts/Supplemental/Arial.ttf"});
+    for (const auto& p : paths) {
+        if (!FileExists(p.c_str())) continue;
+        Font f = LoadFontEx(p.c_str(), 96, cps.data(), (int)cps.size());
+        if (f.texture.id != 0 && f.glyphCount > 0) {
+            GenTextureMipmaps(&f.texture);
+            SetTextureFilter(f.texture, TEXTURE_FILTER_TRILINEAR);
+            g_font = f;
+            return;
+        }
+    }
+    g_font = GetFontDefault();
+}
+
+float text_w(const std::string& s, float size) { return MeasureTextEx(g_font, s.c_str(), size, 0).x; }
+void text(const std::string& s, float x, float y, float size, Color c) {
+    DrawTextEx(g_font, s.c_str(), {x, y}, size, 0, c);
+}
+void text_r(const std::string& s, float xr, float y, float size, Color c) { text(s, xr - text_w(s, size), y, size, c); }
+
 // ---------------------------------------------------------------- shared state
 struct Snapshot {
-    bool valid = false;
+    bool valid = false, done = false, complete = false;
     std::string error;
     int n = 0, L = 3, t = 0, horizon = 0, true_pos = 0, last_action = -1, fallbacks = 0, particles_k = 0;
     std::string policy, filter, eval;
-    bool known = false;
+    bool known = false, mission = false;
+    int ar0 = 0, ar1 = -1, ac0 = 0, ac1 = -1;  // channel (inclusive), mission only
+    std::vector<int> home;
+    double clear_target = 0;
     uint64_t seed = 0;
     std::vector<int8_t> map;
     std::vector<int> path;
@@ -68,7 +114,7 @@ struct Snapshot {
     std::vector<std::pair<int, double>> particles;
     std::vector<int> footprint;  // cells observed at the last step
     uuv::StepRecord rec;
-    std::vector<float> ham_hist, pos_hist, cost_hist;
+    std::vector<float> ham_hist, pos_hist, cost_hist, clear_hist;
 };
 
 struct Shared {
@@ -88,6 +134,8 @@ void publish(Shared& sh, const uuv::Episode& ep, Snapshot& s) {
     const auto& m = ep.model();
     s.valid = true;
     s.error.clear();
+    s.done = ep.done();
+    s.complete = ep.complete();
     s.n = m.n;
     s.L = m.L;
     s.t = ep.t();
@@ -107,16 +155,29 @@ void publish(Shared& sh, const uuv::Episode& ep, Snapshot& s) {
     s.eval = m.cfg().eval;
     s.particles_k = m.cfg().particles;
     s.seed = ep.seed();
+    s.mission = m.cfg().mission;
+    s.clear_target = m.cfg().clear_target;
+    if (s.mission) {
+        s.ar0 = m.area_r0();
+        s.ar1 = m.area_r1();
+        s.ac0 = m.area_c0();
+        s.ac1 = m.area_c1();
+        s.home = m.home_cells();
+    } else {
+        s.home.clear();
+    }
     s.footprint.clear();
     if (ep.t() > 0)
-        for (const auto& fe : m.footprint(ep.true_pos())) s.footprint.push_back(fe.cell);
+        for (const auto& fe : m.footprint(ep.true_pos(), m.sensor_of(s.last_action))) s.footprint.push_back(fe.cell);
     s.ham_hist.clear();
     s.pos_hist.clear();
     s.cost_hist.clear();
+    s.clear_hist.clear();
     for (const auto& r : ep.log()) {
         s.ham_hist.push_back((float)r.hamming);
         s.pos_hist.push_back((float)r.msee_pos);
         s.cost_hist.push_back((float)r.disc_cost);
+        s.clear_hist.push_back((float)r.clearance);
     }
     std::lock_guard<std::mutex> lk(sh.mu);
     sh.snap = s;
@@ -177,77 +238,118 @@ void worker(Shared& sh) {
 struct GridView {
     float x, y, cell;
     int n;
-    Vector2 center(int k) const {
-        return {x + (k % n + 0.5f) * cell, y + (k / n + 0.5f) * cell};
-    }
+    Vector2 center(int k) const { return {x + (k % n + 0.5f) * cell, y + (k / n + 0.5f) * cell}; }
     Rectangle rect(int k) const { return {x + (k % n) * cell, y + (k / n) * cell, cell, cell}; }
+    float size() const { return cell * n; }
 };
 
-void draw_mine(Vector2 c, float r) {
-    for (int i = 0; i < 8; ++i) {
-        const float a = i * PI / 4;
-        DrawLineEx({c.x + cosf(a) * r * 0.55f, c.y + sinf(a) * r * 0.55f}, {c.x + cosf(a) * r, c.y + sinf(a) * r},
-                   std::max(1.0f, r * 0.16f), kMine);
+void grid_lines(const GridView& g) {
+    const float w = std::max(0.5f, g.cell * 0.03f);
+    for (int i = 1; i < g.n; ++i) {
+        DrawLineEx({g.x + i * g.cell, g.y}, {g.x + i * g.cell, g.y + g.size()}, w, kGridLine);
+        DrawLineEx({g.x, g.y + i * g.cell}, {g.x + g.size(), g.y + i * g.cell}, w, kGridLine);
     }
-    DrawCircleV(c, r * 0.62f, kMine);
-    DrawCircleV({c.x - r * 0.2f, c.y - r * 0.2f}, r * 0.16f, ColorAlpha(WHITE, 0.55f));
 }
 
-void draw_object(Vector2 c, float r) {
-    DrawEllipse((int)c.x, (int)(c.y + r * 0.1f), r * 0.85f, r * 0.6f, kObject);
-    DrawEllipse((int)(c.x - r * 0.2f), (int)(c.y - r * 0.05f), r * 0.35f, r * 0.22f, ColorAlpha(WHITE, 0.25f));
+void frame(const GridView& g) { DrawRectangleLinesEx({g.x, g.y, g.size(), g.size()}, 1.0f, kRule); }
+
+void draw_mine(Vector2 c, float cell) { DrawCircleV(c, cell * 0.30f, kMine); }
+
+void draw_object(Vector2 c, float cell) {
+    const float h = cell * 0.26f;
+    DrawRectangleRec({c.x - h, c.y - h, 2 * h, 2 * h}, kObject);
 }
 
-void draw_uuv(Vector2 c, float cell, int di, int dj, float time) {
-    // heading from the last action; (di, dj) = (row, col) so screen = (dj, di)
+void draw_uuv(Vector2 c, float cell, int di, int dj) {
+    // heading from the last move; (di, dj) = (row, col), so screen = (dj, di). Default: east.
     float ang = 0;
     if (di != 0 || dj != 0) ang = atan2f((float)di, (float)dj);
-    const float len = cell * 0.42f, wid = cell * 0.17f;
     const Vector2 f = {cosf(ang), sinf(ang)}, s = {-f.y, f.x};
     auto P = [&](float a, float b) { return Vector2{c.x + f.x * a + s.x * b, c.y + f.y * a + s.y * b}; };
-    DrawCircleV(c, cell * 0.48f, ColorAlpha(kUUV, 0.12f + 0.05f * sinf(time * 4)));
-    DrawLineEx(P(-len, 0), P(len * 0.7f, 0), wid * 2, kUUV);
-    DrawCircleV(P(len * 0.7f, 0), wid, kUUV);
-    DrawCircleV(P(-len, 0), wid, kUUV);
-    DrawTriangle(P(-len * 1.15f, wid * 1.3f), P(-len * 1.15f, -wid * 1.3f), P(-len * 0.75f, 0), kUUV);
-    DrawCircleV(P(len * 0.55f, 0), wid * 0.5f, ColorAlpha(BLACK, 0.45f));
+    const float L = cell * 0.40f, Wd = cell * 0.26f;
+    const Vector2 tip = P(L, 0), l = P(-L * 0.75f, -Wd), r = P(-L * 0.75f, Wd), notch = P(-L * 0.35f, 0);
+    // raylib wants counter-clockwise vertices
+    DrawTriangle(tip, l, notch, kUUV);
+    DrawTriangle(tip, notch, r, kUUV);
+    DrawTriangle(tip, notch, l, kUUV);
+    DrawTriangle(tip, r, notch, kUUV);
 }
 
-void draw_true_map(const Snapshot& s, const GridView& g, float time, bool trail) {
-    for (int k = 0; k < s.n * s.n; ++k) {
-        const int i = k / s.n, j = k % s.n;
-        const float wave = 0.5f + 0.5f * sinf(time * 1.3f + i * 0.45f + j * 0.3f);
-        DrawRectangleRec(g.rect(k), lerp(kWaterDeep, kWater, 0.35f + 0.4f * wave));
+// Outline of a cell set (edges between member and non-member cells).
+void set_outline(const std::vector<int>& cells, const GridView& g, float w, Color c) {
+    std::vector<char> in(g.n * g.n, 0);
+    for (int k : cells) in[k] = 1;
+    auto at = [&](int i, int j) { return i >= 0 && j >= 0 && i < g.n && j < g.n && in[i * g.n + j]; };
+    for (int k : cells) {
+        const int i = k / g.n, j = k % g.n;
+        const float x0 = g.x + j * g.cell, y0 = g.y + i * g.cell, x1 = x0 + g.cell, y1 = y0 + g.cell;
+        if (!at(i - 1, j)) DrawLineEx({x0, y0}, {x1, y0}, w, c);
+        if (!at(i + 1, j)) DrawLineEx({x0, y1}, {x1, y1}, w, c);
+        if (!at(i, j - 1)) DrawLineEx({x0, y0}, {x0, y1}, w, c);
+        if (!at(i, j + 1)) DrawLineEx({x1, y0}, {x1, y1}, w, c);
     }
-    for (int k : s.footprint) DrawRectangleRec(g.rect(k), ColorAlpha(kSensor, 0.16f));
+}
+
+void dashed_line(Vector2 a, Vector2 b, float w, float dash, Color c) {
+    const float dx = b.x - a.x, dy = b.y - a.y, len = std::sqrt(dx * dx + dy * dy);
+    if (len <= 0) return;
+    for (float s = 0; s < len; s += 2 * dash) {
+        const float e = std::min(len, s + dash);
+        DrawLineEx({a.x + dx * s / len, a.y + dy * s / len}, {a.x + dx * e / len, a.y + dy * e / len}, w, c);
+    }
+}
+
+void dashed_rect(Rectangle r, float w, float dash, Color c) {
+    dashed_line({r.x, r.y}, {r.x + r.width, r.y}, w, dash, c);
+    dashed_line({r.x + r.width, r.y}, {r.x + r.width, r.y + r.height}, w, dash, c);
+    dashed_line({r.x + r.width, r.y + r.height}, {r.x, r.y + r.height}, w, dash, c);
+    dashed_line({r.x, r.y + r.height}, {r.x, r.y}, w, dash, c);
+}
+
+void mission_overlay(const Snapshot& s, const GridView& g) {
+    if (!s.mission) return;
+    const float w = std::max(1.5f, g.cell * 0.08f);
+    if (s.ar1 >= s.ar0 && s.ac1 >= s.ac0) {
+        const Rectangle r = {g.x + s.ac0 * g.cell, g.y + s.ar0 * g.cell, (s.ac1 - s.ac0 + 1) * g.cell,
+                             (s.ar1 - s.ar0 + 1) * g.cell};
+        dashed_rect(r, w, g.cell * 0.35f, kArea);
+    }
+    set_outline(s.home, g, w, kHome);
+}
+
+void draw_true_map(const Snapshot& s, const GridView& g, bool trail) {
+    DrawRectangleRec({g.x, g.y, g.size(), g.size()}, kWater);
+    for (int k : s.footprint) DrawRectangleRec(g.rect(k), ColorAlpha(kSensor, 0.10f));
+    grid_lines(g);
+    if (!s.footprint.empty()) set_outline(s.footprint, g, std::max(1.0f, g.cell * 0.05f), ColorAlpha(kSensor, 0.85f));
+    mission_overlay(s, g);
     for (int k = 0; k < s.n * s.n; ++k) {
-        if (s.map[k] == 1) draw_mine(g.center(k), g.cell * 0.36f);
-        if (s.map[k] == 2) draw_object(g.center(k), g.cell * 0.36f);
+        if (s.map[k] == 1) draw_mine(g.center(k), g.cell);
+        if (s.map[k] == 2) draw_object(g.center(k), g.cell);
     }
     if (trail && s.path.size() > 1) {
-        const size_t start = s.path.size() > 400 ? s.path.size() - 400 : 0;
-        for (size_t i = start + 1; i < s.path.size(); ++i) {
-            const float a = 0.15f + 0.6f * float(i - start) / float(s.path.size() - start);
-            DrawLineEx(g.center(s.path[i - 1]), g.center(s.path[i]), std::max(1.5f, g.cell * 0.08f),
-                       ColorAlpha(kUUV, a * 0.6f));
-        }
-    }
-    if (!s.footprint.empty()) {
-        // outline of the sensed disk
-        for (int k : s.footprint) DrawRectangleLinesEx(g.rect(k), 1, ColorAlpha(kSensor, 0.25f));
+        const float w = std::max(1.0f, g.cell * 0.06f);
+        for (size_t i = 1; i < s.path.size(); ++i)
+            if (s.path[i] != s.path[i - 1])
+                DrawLineEx(g.center(s.path[i - 1]), g.center(s.path[i]), w, ColorAlpha(kUUV, 0.35f));
     }
     int di = 0, dj = 0;
-    if (s.path.size() > 1) {
-        const int a = s.path[s.path.size() - 2], b = s.path.back();
-        di = b / s.n - a / s.n;
-        dj = b % s.n - a % s.n;
+    for (size_t i = s.path.size(); i > 1; --i) {  // heading of the last actual move
+        const int a = s.path[i - 2], b = s.path[i - 1];
+        if (a != b) {
+            di = b / s.n - a / s.n;
+            dj = b % s.n - a % s.n;
+            break;
+        }
     }
-    draw_uuv(g.center(s.true_pos), g.cell, di, dj, time);
+    draw_uuv(g.center(s.true_pos), g.cell, di, dj);
+    frame(g);
 }
 
 // belief view modes
 enum Mode { kMixture = 0, kPMine, kPObject, kEntropy, kNumModes };
-const char* kModeNames[] = {"label mixture (gray = unsure)", "P(mine)", "P(object)", "entropy"};
+const char* kModeNames[] = {"label mixture", "P(mine)", "P(object)", "entropy"};
+const char* kModeKeys[] = {"mixture", "pmine", "pobject", "entropy"};
 
 Color belief_color(const double* b, int L, Mode mode) {
     double H = 0;
@@ -255,9 +357,9 @@ Color belief_color(const double* b, int L, Mode mode) {
         if (b[l] > 0) H -= b[l] * std::log(b[l]);
     const float u = (float)(H / std::log((double)L));
     switch (mode) {
-        case kPMine: return lerp(kWaterDeep, kMine, (float)b[1]);
-        case kPObject: return L > 2 ? lerp(kWaterDeep, kObject, (float)b[2]) : kWaterDeep;
-        case kEntropy: return lerp({10, 22, 38, 255}, {170, 220, 255, 255}, u);
+        case kPMine: return lerp(kWater, kMine, (float)b[1]);
+        case kPObject: return L > 2 ? lerp(kWater, kObject, (float)b[2]) : kWater;
+        case kEntropy: return lerp(kWater, {60, 66, 74, 255}, u);
         default: {
             const Color cols[3] = {kWater, kMine, kObject};
             float r = 0, g = 0, bl = 0;
@@ -267,61 +369,167 @@ Color belief_color(const double* b, int L, Mode mode) {
                 bl += (float)b[l] * cols[l].b;
             }
             const Color mix = {(unsigned char)r, (unsigned char)g, (unsigned char)bl, 255};
-            return lerp(mix, kUnknown, u * 0.9f);
+            return lerp(mix, kUnknown, u);
         }
     }
 }
 
 void draw_belief(const Snapshot& s, const GridView& g, Mode mode, bool truth) {
-    for (int k = 0; k < s.n * s.n; ++k) {
-        DrawRectangleRec(g.rect(k), belief_color(&s.cells[k * s.L], s.L, mode));
-        if (truth && s.map[k] != 0) {
-            const Color c = s.map[k] == 1 ? kMine : kObject;
-            DrawRectangleLinesEx(g.rect(k), std::max(1.0f, g.cell * 0.06f), ColorAlpha(c, 0.9f));
-        }
-    }
+    for (int k = 0; k < s.n * s.n; ++k) DrawRectangleRec(g.rect(k), belief_color(&s.cells[k * s.L], s.L, mode));
+    grid_lines(g);
+    mission_overlay(s, g);
+    if (truth)
+        for (int k = 0; k < s.n * s.n; ++k)
+            if (s.map[k] != 0) {
+                const Color c = s.map[k] == 1 ? kMine : kObject;
+                const Rectangle r = g.rect(k);
+                const float in = g.cell * 0.12f;
+                DrawRectangleLinesEx({r.x + in, r.y + in, r.width - 2 * in, r.height - 2 * in},
+                                     std::max(1.0f, g.cell * 0.06f), c);
+            }
     // position hypotheses: one dot per particle, jittered inside its cell
-    const float r = std::max(1.5f, g.cell * 0.07f);
+    const float r = std::max(1.0f, g.cell * 0.045f);
     double wmax = 1e-12;
     for (const auto& p : s.particles) wmax = std::max(wmax, p.second);
     for (size_t i = 0; i < s.particles.size(); ++i) {
         const auto& p = s.particles[i];
         const Vector2 c = g.center(p.first);
         const float jx = (float)((i * 7919) % 97) / 97.0f - 0.5f, jy = (float)((i * 104729) % 89) / 89.0f - 0.5f;
-        const float a = 0.25f + 0.75f * (float)(p.second / wmax);
-        DrawCircleV({c.x + jx * g.cell * 0.6f, c.y + jy * g.cell * 0.6f}, r, ColorAlpha(WHITE, a));
+        const float a = 0.20f + 0.45f * (float)(p.second / wmax);
+        DrawCircleV({c.x + jx * g.cell * 0.6f, c.y + jy * g.cell * 0.6f}, r, ColorAlpha(kUUV, a));
     }
     // MAP position estimate
     const int est = int(std::max_element(s.pos.begin(), s.pos.end()) - s.pos.begin());
-    DrawRing(g.center(est), g.cell * 0.38f, g.cell * 0.46f, 0, 360, 32, kUUV);
-    if (truth) DrawCircleLinesV(g.center(s.true_pos), g.cell * 0.25f, ColorAlpha(kSensor, 0.9f));
+    DrawRing(g.center(est), g.cell * 0.36f, g.cell * 0.46f, 0, 360, 48, kEstimate);
+    if (truth) {
+        const Vector2 c = g.center(s.true_pos);
+        const float h = g.cell * 0.22f, w = std::max(1.0f, g.cell * 0.06f);
+        DrawLineEx({c.x - h, c.y}, {c.x + h, c.y}, w, kUUV);
+        DrawLineEx({c.x, c.y - h}, {c.x, c.y + h}, w, kUUV);
+    }
+    frame(g);
 }
 
-void panel(float x, float y, float w, float h) {
-    DrawRectangleRounded({x, y, w, h}, 0.02f, 8, kPanel);
-    DrawRectangleRoundedLinesEx({x, y, w, h}, 0.02f, 8, 1, kPanelEdge);
-}
-
-void sparkline(const std::vector<float>& v, float x, float y, float w, float h, Color c, const char* label,
-               const char* value) {
-    DrawText(label, (int)x, (int)y, 12, kText2);
-    DrawText(value, (int)(x + w - MeasureText(value, 14)), (int)y - 1, 14, kText);
-    const float top = y + 18, bot = y + h;
-    DrawLineEx({x, bot}, {x + w, bot}, 1, kPanelEdge);
+void sparkline(const std::vector<float>& v, float x, float y, float w, float h, Color c, const std::string& label,
+               const std::string& value, float fs, const float* fixed_lo = nullptr, const float* fixed_hi = nullptr) {
+    text(label, x, y, fs, kInk2);
+    text_r(value, x + w, y, fs, kInk);
+    const float top = y + fs + 6, bot = y + h;
+    DrawLineEx({x, bot}, {x + w, bot}, 1, kRule);
     if (v.size() < 2) return;
-    float lo = *std::min_element(v.begin(), v.end()), hi = *std::max_element(v.begin(), v.end());
+    float lo = fixed_lo ? *fixed_lo : *std::min_element(v.begin(), v.end());
+    float hi = fixed_hi ? *fixed_hi : *std::max_element(v.begin(), v.end());
     if (hi - lo < 1e-6f) hi = lo + 1;
     for (size_t i = 1; i < v.size(); ++i) {
         const float x0 = x + w * (i - 1) / (v.size() - 1), x1 = x + w * i / (v.size() - 1);
         const float y0 = bot - (bot - top) * (v[i - 1] - lo) / (hi - lo);
         const float y1 = bot - (bot - top) * (v[i] - lo) / (hi - lo);
-        DrawLineEx({x0, y0}, {x1, y1}, 2, c);
+        DrawLineEx({x0, y0}, {x1, y1}, 1.5f, c);
     }
 }
 
-void legend_swatch(float x, float y, Color c, const char* s) {
-    DrawRectangleRounded({x, y, 12, 12}, 0.3f, 4, c);
-    DrawText(s, (int)x + 18, (int)y, 12, kText2);
+// Legend entries draw their own marker so the legend matches the map exactly.
+enum Marker { kSwatch, kMineM, kObjectM, kUUVM, kParticleM, kRingM, kOutlineM, kDashM, kTintM };
+
+float legend_item(float x, float y, float fs, Marker m, Color c, const std::string& s) {
+    const float b = fs * 1.0f;  // marker box
+    const Vector2 mc = {x + b / 2, y + fs * 0.55f};
+    switch (m) {
+        case kSwatch:
+            DrawRectangleRec({x, mc.y - b / 2, b, b}, c);
+            DrawRectangleLinesEx({x, mc.y - b / 2, b, b}, 1, kRule);
+            break;
+        case kMineM: draw_mine(mc, b * 1.25f); break;
+        case kObjectM: draw_object(mc, b * 1.25f); break;
+        case kUUVM: draw_uuv(mc, b * 1.2f, 0, 1); break;
+        case kParticleM:
+            DrawCircleV({mc.x - b * 0.22f, mc.y + b * 0.1f}, b * 0.11f, ColorAlpha(kUUV, 0.8f));
+            DrawCircleV({mc.x + b * 0.18f, mc.y - b * 0.18f}, b * 0.11f, ColorAlpha(kUUV, 0.6f));
+            DrawCircleV({mc.x + b * 0.12f, mc.y + b * 0.25f}, b * 0.11f, ColorAlpha(kUUV, 0.4f));
+            break;
+        case kRingM: DrawRing(mc, b * 0.34f, b * 0.48f, 0, 360, 40, c); break;
+        case kOutlineM: DrawRectangleLinesEx({x, mc.y - b / 2, b, b}, std::max(1.5f, b * 0.1f), c); break;
+        case kDashM: dashed_rect({x, mc.y - b / 2, b, b}, std::max(1.5f, b * 0.1f), b * 0.22f, c); break;
+        case kTintM:
+            DrawRectangleRec({x, mc.y - b / 2, b, b}, ColorAlpha(c, 0.10f));
+            DrawRectangleLinesEx({x, mc.y - b / 2, b, b}, std::max(1.0f, b * 0.08f), ColorAlpha(c, 0.85f));
+            break;
+    }
+    text(s, x + b + fs * 0.45f, y, fs, kInk2);
+    return x + b + fs * 0.45f + text_w(s, fs) + fs * 1.3f;
+}
+
+void colorbar(float x, float y, float w, float fs, Color lo, Color hi, const std::string& a, const std::string& b) {
+    const int steps = 48;
+    for (int i = 0; i < steps; ++i)
+        DrawRectangleRec({x + w * i / steps, y + fs * 0.1f, w / steps + 0.5f, fs * 0.9f}, lerp(lo, hi, (i + 0.5f) / steps));
+    DrawRectangleLinesEx({x, y + fs * 0.1f, w, fs * 0.9f}, 1, kRule);
+    text(a, x, y + fs * 1.15f, fs * 0.85f, kInk3);
+    text_r(b, x + w, y + fs * 1.15f, fs * 0.85f, kInk3);
+}
+
+void legend_true(const Snapshot& s, float x, float y, float fs) {
+    x = legend_item(x, y, fs, kMineM, kMine, "mine");
+    x = legend_item(x, y, fs, kObjectM, kObject, "object");
+    x = legend_item(x, y, fs, kUUVM, kUUV, "UUV + track");
+    x = legend_item(x, y, fs, kTintM, kSensor, "sensor footprint");
+    if (s.mission) {
+        x = legend_item(x, y, fs, kOutlineM, kHome, "home");
+        legend_item(x, y, fs, kDashM, kArea, "channel");
+    }
+}
+
+void legend_belief(const Snapshot& s, Mode mode, bool truth, float x, float y, float fs, float w) {
+    (void)s;
+    if (mode == kMixture) {
+        x = legend_item(x, y, fs, kSwatch, kWater, "empty");
+        x = legend_item(x, y, fs, kSwatch, kMine, "mine");
+        x = legend_item(x, y, fs, kSwatch, kObject, "object");
+        x = legend_item(x, y, fs, kSwatch, kUnknown, "uncertain");
+    } else {
+        const float cw = std::min(w * 0.3f, fs * 9);
+        if (mode == kPMine) colorbar(x, y, cw, fs, kWater, kMine, "0", "P(mine) 1");
+        if (mode == kPObject) colorbar(x, y, cw, fs, kWater, kObject, "0", "P(object) 1");
+        if (mode == kEntropy) colorbar(x, y, cw, fs, kWater, {60, 66, 74, 255}, "0", "entropy 1");
+        x += cw + fs * 1.3f;
+    }
+    x = legend_item(x, y, fs, kParticleM, kUUV, "particles");
+    x = legend_item(x, y, fs, kRingM, kEstimate, "MAP position");
+    if (truth) {
+        x = legend_item(x, y, fs, kOutlineM, kMine, "true mine");
+        legend_item(x, y, fs, kOutlineM, kObject, "true object");
+    }
+}
+
+std::string fmt(const char* f, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, f);
+    std::vsnprintf(buf, sizeof buf, f, ap);
+    va_end(ap);
+    return buf;
+}
+
+std::string caption(const Snapshot& s) {
+    std::string pol = s.policy + (s.eval == "none" || s.eval.empty() ? "" : " + " + s.eval);
+    std::string fil = s.filter == "rbpf" ? fmt("RBPF (K = %d)", s.particles_k) : s.filter;
+    std::string c = fmt("t = %d / %d   \xC2\xB7   policy %s   \xC2\xB7   filter %s   \xC2\xB7   n = %d, seed %llu", s.t,
+                        s.horizon, pol.c_str(), fil.c_str(), s.n, (unsigned long long)s.seed);
+    if (s.known) c += "   \xC2\xB7   position known";
+    if (s.mission) c += fmt("   \xC2\xB7   P(clear) = %.2f", s.rec.clearance);
+    if (s.complete) c += "   \xC2\xB7   mission complete";
+    return c;
+}
+
+void export_png(const RenderTexture2D& rt, int w, int h, const std::string& path) {
+    Image img = LoadImageFromTexture(rt.texture);
+    ImageFlipVertical(&img);
+    if (img.width != w || img.height != h) ImageResize(&img, w, h);
+    if (ExportImage(img, path.c_str()))
+        std::printf("saved %s (%dx%d)\n", path.c_str(), w, h);
+    else
+        std::fprintf(stderr, "could not write %s\n", path.c_str());
+    UnloadImage(img);
 }
 
 }  // namespace
@@ -329,8 +537,11 @@ void legend_swatch(float x, float y, Color c, const char* s) {
 int main(int argc, char** argv) {
     Shared sh;
     sh.cfg.threads = std::max(1u, std::thread::hardware_concurrency() / 2);
-    std::string screenshot;
+    std::string screenshot, font_path;
     int auto_steps = 0;
+    bool figure = false, show_caption = true, truth = false;
+    float fig_width = 1200, out_scale = 2;
+    Mode mode = kMixture;
     for (int i = 1; i < argc; ++i) {
         const std::string k = std::string(argv[i]).rfind("--", 0) == 0 ? std::string(argv[i]).substr(2) : argv[i];
         if (i + 1 >= argc) {
@@ -345,7 +556,18 @@ int main(int argc, char** argv) {
             else if (k == "speed") sh.speed = std::stof(v);
             else if (k == "screenshot") screenshot = v;
             else if (k == "auto_steps") auto_steps = std::stoi(v);
-            else if (!uuv::apply_config_arg(sh.cfg, k, v)) {
+            else if (k == "figure") figure = (v == "1" || v == "true");
+            else if (k == "width") fig_width = std::stof(v);
+            else if (k == "scale") out_scale = std::stof(v);
+            else if (k == "caption") show_caption = (v == "1" || v == "true");
+            else if (k == "truth") truth = (v == "1" || v == "true");
+            else if (k == "font") font_path = v;
+            else if (k == "view") {
+                const auto it = std::find_if(std::begin(kModeKeys), std::end(kModeKeys),
+                                             [&](const char* m) { return v == m; });
+                if (it == std::end(kModeKeys)) throw std::invalid_argument("mixture | pmine | pobject | entropy");
+                mode = Mode(it - std::begin(kModeKeys));
+            } else if (!uuv::apply_config_arg(sh.cfg, k, v)) {
                 std::fprintf(stderr, "unknown option --%s\n", k.c_str());
                 return 2;
             }
@@ -355,21 +577,34 @@ int main(int argc, char** argv) {
         }
     }
 
-    const std::vector<std::string> policies = {"mcts", "rh", "greedy", "lawnmower", "random"};
+    const std::vector<std::string> policies = {"dest", "mcts", "rh", "greedy", "lawnmower", "random"};
     const std::vector<std::string> filters = {"rbpf", "factored"};
 
-    SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(1500, 860, "UUV mine countermeasures - POMDP viewer");
-    SetWindowMinSize(1000, 620);
+    // figure layout (logical units): two square maps side by side + legends + caption
+    const float fpad = 16, ftitle = 30, flegend = 30, fcap = 26;
+    const float fgrid = (fig_width - 3 * fpad) / 2;
+    const float fig_height = fpad + ftitle + fgrid + 10 + flegend + (show_caption ? fcap : 0) + fpad;
+
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
+    if (figure) {
+        const float k = std::min(1.0f, 1400.0f / fig_width);
+        InitWindow((int)(fig_width * k), (int)(fig_height * k), "UUV mine countermeasures - POMDP viewer");
+    } else {
+        InitWindow(1500, 860, "UUV mine countermeasures - POMDP viewer");
+    }
+    SetWindowMinSize(800, 500);
     SetTargetFPS(60);
+    load_font(font_path);
 
     std::thread sim(worker, std::ref(sh));
     if (auto_steps > 0) sh.step_requests = auto_steps;
 
-    Mode mode = kMixture;
-    bool truth = false, help = true;
+    bool help = true;
     int frames = 0;
     Snapshot s;
+    RenderTexture2D rt = {};
+    int rt_w = 0, rt_h = 0;
+    std::string pending_shot;  // set by S or --screenshot
 
     while (!WindowShouldClose()) {
         // ---- input
@@ -388,7 +623,7 @@ int main(int argc, char** argv) {
             {
                 std::lock_guard<std::mutex> lk(sh.mu);
                 auto it = std::find(policies.begin(), policies.end(), sh.policy);
-                sh.policy = policies[((it - policies.begin()) + 1) % policies.size()];
+                sh.policy = it == policies.end() ? policies[0] : policies[((it - policies.begin()) + 1) % policies.size()];
             }
             request_reset(false);
         }
@@ -411,132 +646,156 @@ int main(int argc, char** argv) {
         if (IsKeyPressed(KEY_H)) help = !help;
         if (IsKeyPressed(KEY_UP)) sh.speed = std::min(60.0f, sh.speed * 1.5f);
         if (IsKeyPressed(KEY_DOWN)) sh.speed = std::max(0.5f, sh.speed / 1.5f);
-        if (IsKeyPressed(KEY_S)) TakeScreenshot("uuv_viz.png");
+        if (IsKeyPressed(KEY_S)) pending_shot = std::string(GetWorkingDirectory()) + "/uuv_viz.png";
 
         {
             std::lock_guard<std::mutex> lk(sh.mu);
             s = sh.snap;
         }
+        ++frames;
+        const bool auto_shot = !screenshot.empty() && s.valid && (s.t >= auto_steps || s.done) && frames > 5;
+        if (auto_shot) pending_shot = screenshot;
 
-        // ---- layout
-        const float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
-        const float side = 310, pad = 18, head = 54;
-        const float gridw = std::min((W - side - pad * 4) / 2, H - head - pad * 2 - 36);
-        const float time = (float)GetTime();
+        // ---- logical canvas size and supersampling
+        const float Wwin = (float)GetScreenWidth(), Hwin = (float)GetScreenHeight();
+        const float W = figure ? fig_width : Wwin, H = figure ? fig_height : Hwin;
+        // export scale for screenshots of figures; on screen 2x supersampling
+        const float out_k = figure ? out_scale : 1.0f;
+        const float ss = pending_shot.empty() ? 2.0f : 2.0f * out_k;
+        const int need_w = (int)std::lround(W * ss), need_h = (int)std::lround(H * ss);
+        if (need_w != rt_w || need_h != rt_h) {
+            if (rt.id) UnloadRenderTexture(rt);
+            rt = LoadRenderTexture(need_w, need_h);
+            SetTextureFilter(rt.texture, TEXTURE_FILTER_BILINEAR);
+            rt_w = need_w;
+            rt_h = need_h;
+        }
 
-        BeginDrawing();
-        DrawRectangleGradientV(0, 0, (int)W, (int)H, kBgTop, kBgBottom);
-        DrawText("UUV mine countermeasures", (int)pad, 14, 22, kText);
-        DrawText("active SLAM as a POMDP", (int)pad + MeasureText("UUV mine countermeasures", 22) + 12, 20, 14,
-                 kText3);
+        BeginTextureMode(rt);
+        ClearBackground(kBg);
+        Camera2D cam = {};
+        cam.zoom = ss;
+        BeginMode2D(cam);
 
         if (!s.valid) {
-            DrawText(s.error.empty() ? "starting..." : ("error: " + s.error).c_str(), (int)pad, (int)head + 10, 18,
-                     kMine);
+            text(s.error.empty() ? "starting..." : "error: " + s.error, 18, 18, 18, s.error.empty() ? kInk2 : kMine);
+        } else if (figure) {
+            const GridView gt{fpad, fpad + ftitle, fgrid / s.n, s.n};
+            const GridView gb{fpad * 2 + fgrid, fpad + ftitle, fgrid / s.n, s.n};
+            const float fs = 17, ls = 14;
+            text("True world", gt.x, fpad + 2, fs, kInk);
+            text(std::string("Belief  ") , gb.x, fpad + 2, fs, kInk);
+            text(std::string("(") + kModeNames[mode] + ")", gb.x + text_w("Belief  ", fs), fpad + 4, ls, kInk3);
+            draw_true_map(s, gt, true);
+            draw_belief(s, gb, mode, truth);
+            const float ly = gt.y + fgrid + 10;
+            legend_true(s, gt.x, ly, ls);
+            legend_belief(s, mode, truth, gb.x, ly, ls, fgrid);
+            if (show_caption) text(caption(s), gt.x, ly + flegend, 13, kInk3);
         } else {
+            const float side = 320, pad = 20, head = 58;
+            const float gridw = std::min((W - side - pad * 4) / 2, H - head - pad * 2 - 44);
+            text("UUV mine countermeasures", pad, 16, 22, kInk);
+            text("active SLAM as a POMDP", pad + text_w("UUV mine countermeasures", 22) + 12, 22, 15, kInk3);
+            DrawLineEx({0, head - 8}, {W, head - 8}, 1, kRule);
+
             const GridView gt{pad, head + 26, gridw / s.n, s.n};
             const GridView gb{pad * 2 + gridw, head + 26, gridw / s.n, s.n};
-            DrawText("TRUE WORLD", (int)gt.x, (int)head + 4, 14, kText2);
-            DrawText("UUV BELIEF", (int)gb.x, (int)head + 4, 14, kText2);
-            DrawText(kModeNames[mode], (int)(gb.x + gridw - MeasureText(kModeNames[mode], 12)), (int)head + 6, 12,
-                     kText3);
-            draw_true_map(s, gt, time, true);
+            text("True world", gt.x, head + 2, 16, kInk);
+            text("Belief", gb.x, head + 2, 16, kInk);
+            text_r(kModeNames[mode], gb.x + gridw, head + 4, 13, kInk3);
+            draw_true_map(s, gt, true);
             draw_belief(s, gb, mode, truth);
-            DrawRectangleLinesEx({gt.x - 1, gt.y - 1, gridw + 2, gridw + 2}, 1, kPanelEdge);
-            DrawRectangleLinesEx({gb.x - 1, gb.y - 1, gridw + 2, gridw + 2}, 1, kPanelEdge);
-
-            // legend under the grids
             const float ly = gt.y + gridw + 12;
-            legend_swatch(gt.x, ly, kWater, "water");
-            legend_swatch(gt.x + 80, ly, kMine, "mine");
-            legend_swatch(gt.x + 150, ly, kObject, "object");
-            legend_swatch(gt.x + 230, ly, kSensor, "sensor footprint");
-            legend_swatch(gb.x, ly, kUnknown, "unsure");
-            legend_swatch(gb.x + 80, ly, WHITE, "position particles");
-            legend_swatch(gb.x + 230, ly, kUUV, "estimated position");
+            legend_true(s, gt.x, ly, 13);
+            legend_belief(s, mode, truth, gb.x, ly, 13, gridw);
 
-            // side panel
-            const float px = W - side - pad, py = head;
-            panel(px, py, side, H - py - pad);
-            float y = py + 14;
-            const float x = px + 16, w = side - 32;
-            char buf[160];
-            std::snprintf(buf, sizeof buf, "t = %d / %d", s.t, s.horizon);
-            DrawText(buf, (int)x, (int)y, 22, kText);
-            const char* state = s.t >= s.horizon ? "done" : (sh.playing ? "playing" : "paused");
-            DrawText(state, (int)(x + w - MeasureText(state, 14)), (int)y + 5, 14, sh.playing ? kGood : kText2);
-            y += 34;
-            std::snprintf(buf, sizeof buf, "policy  %s%s%s", s.policy.c_str(), s.eval == "none" ? "" : " + ",
-                          s.eval == "none" ? "" : s.eval.c_str());
-            DrawText(buf, (int)x, (int)y, 16, kText);
-            y += 22;
-            if (s.filter == "rbpf")
-                std::snprintf(buf, sizeof buf, "filter  rbpf (K=%d)", s.particles_k);
-            else
-                std::snprintf(buf, sizeof buf, "filter  %s", s.filter.c_str());
-            DrawText(buf, (int)x, (int)y, 16, kText);
-            y += 22;
-            std::snprintf(buf, sizeof buf, "n=%d  seed=%llu  %s", s.n, (unsigned long long)s.seed,
-                          s.known ? "position known" : "position unknown");
-            DrawText(buf, (int)x, (int)y, 13, kText2);
-            y += 28;
-
-            auto row = [&](const char* k, const char* v) {
-                DrawText(k, (int)x, (int)y, 14, kText2);
-                DrawText(v, (int)(x + w - MeasureText(v, 14)), (int)y, 14, kText);
-                y += 20;
+            // side panel: a plain column separated by a rule
+            const float px = W - side, py = head - 8;
+            DrawLineEx({px, py}, {px, H}, 1, kRule);
+            float y = py + 18;
+            const float x = px + 20, w = side - 40;
+            text(fmt("t = %d / %d", s.t, s.horizon), x, y, 22, kInk);
+            const char* state = s.complete ? "mission complete" : s.done ? "done" : (sh.playing ? "running" : "paused");
+            text_r(state, x + w, y + 6, 14, (sh.playing || s.complete) ? kGood : kInk3);
+            y += 36;
+            auto kv = [&](const std::string& k, const std::string& v, float fs = 14) {
+                text(k, x, y, fs, kInk2);
+                text_r(v, x + w, y, fs, kInk);
+                y += fs + 7;
             };
-            std::snprintf(buf, sizeof buf, "%.1f%%", 100 * s.rec.map_accuracy);
-            row("map accuracy", buf);
-            std::snprintf(buf, sizeof buf, "%.3f", s.rec.p_true_pos);
-            row("P(true position)", buf);
-            std::snprintf(buf, sizeof buf, "%d / %d", s.rec.mine_strikes, s.rec.obj_strikes);
-            row("STRIKES mine / object", buf);
-            std::snprintf(buf, sizeof buf, "%d / %d", s.rec.mine_occupancy, s.rec.obj_occupancy);
-            row("steps on mine / object", buf);
-            std::snprintf(buf, sizeof buf, "%d / %d", s.rec.mine_exposure, s.rec.obj_exposure);
-            row("near mine / object", buf);
-            std::snprintf(buf, sizeof buf, "%.4f", s.rec.p_strike);
-            row("P(mine) of last move", buf);
-            std::snprintf(buf, sizeof buf, "%.1f ms", s.rec.plan_ms);
-            row("plan time (last step)", buf);
-            std::snprintf(buf, sizeof buf, "%.1f / sec", sh.speed.load());
-            row("speed", buf);
+            kv("policy", s.policy + (s.eval == "none" || s.eval.empty() ? "" : " + " + s.eval));
+            kv("filter", s.filter == "rbpf" ? fmt("RBPF (K = %d)", s.particles_k) : s.filter);
+            kv("grid / seed", fmt("n = %d  /  %llu", s.n, (unsigned long long)s.seed));
+            kv("position", s.known ? "known" : "unknown (SLAM)");
+            y += 6;
+            DrawLineEx({x, y}, {x + w, y}, 1, kGridLine);
             y += 10;
+            kv("map accuracy", fmt("%.1f %%", 100 * s.rec.map_accuracy));
+            kv("P(true position)", fmt("%.3f", s.rec.p_true_pos));
+            if (s.mission) kv("P(channel clear)", fmt("%.3f  (target %.2f)", s.rec.clearance, s.clear_target));
+            kv("strikes  mine / object", fmt("%d / %d", s.rec.mine_strikes, s.rec.obj_strikes));
+            kv("steps on  mine / object", fmt("%d / %d", s.rec.mine_occupancy, s.rec.obj_occupancy));
+            kv("near  mine / object", fmt("%d / %d", s.rec.mine_exposure, s.rec.obj_exposure));
+            kv("P(mine) of last move", fmt("%.4f", s.rec.p_strike));
+            kv("plan time", fmt("%.1f ms", s.rec.plan_ms));
+            kv("speed", fmt("%.1f steps/s", sh.speed.load()));
+            y += 6;
+            DrawLineEx({x, y}, {x + w, y}, 1, kGridLine);
+            y += 12;
 
-            std::snprintf(buf, sizeof buf, "%.1f", s.rec.hamming);
-            sparkline(s.ham_hist, x, y, w, 54, {57, 135, 229, 255}, "map MSEE  E[d_H(M,M*)]", buf);
-            y += 70;
-            std::snprintf(buf, sizeof buf, "%.3f", s.rec.msee_pos);
-            sparkline(s.pos_hist, x, y, w, 54, kUUV, "position MSEE  E||p-p*||", buf);
-            y += 70;
-            std::snprintf(buf, sizeof buf, "%.1f", s.rec.disc_cost);
-            sparkline(s.cost_hist, x, y, w, 54, {217, 89, 38, 255}, "discounted cost", buf);
-            y += 78;
+            const float sh_h = 52, sh_gap = 66;
+            sparkline(s.ham_hist, x, y, w, sh_h, {46, 104, 170, 255}, "map error  E[d_H(M, M*)]",
+                      fmt("%.1f", s.rec.hamming), 13);
+            y += sh_gap;
+            sparkline(s.pos_hist, x, y, w, sh_h, kInk, "position error  E||p - p*||", fmt("%.3f", s.rec.msee_pos), 13);
+            y += sh_gap;
+            if (s.mission) {
+                const float lo = 0, hi = 1;
+                sparkline(s.clear_hist, x, y, w, sh_h, kGood, "P(channel clear)", fmt("%.3f", s.rec.clearance), 13,
+                          &lo, &hi);
+            } else {
+                sparkline(s.cost_hist, x, y, w, sh_h, kMine, "discounted cost", fmt("%.1f", s.rec.disc_cost), 13);
+            }
+            y += sh_gap + 10;
 
             if (help) {
-                const char* keys[] = {"SPACE  play / pause",  "RIGHT  single step",   "R      restart episode",
-                                      "N      new map (seed+1)", "P      cycle policy", "F      rbpf / factored",
-                                      "K      known position", "M      belief view",    "T      truth overlay",
-                                      "UP/DN  speed",         "S      screenshot",     "H      hide help"};
-                for (const char* k : keys) {
-                    if (y > H - pad - 18) break;
-                    DrawText(k, (int)x, (int)y, 12, kText3);
-                    y += 16;
+                const char* keys[][2] = {{"Space", "play / pause"},   {"Right", "single step"},
+                                         {"R", "restart episode"},    {"N", "new map (seed + 1)"},
+                                         {"P", "cycle policy"},       {"F", "RBPF / factored"},
+                                         {"K", "known position"},     {"M", "belief view"},
+                                         {"T", "truth overlay"},      {"Up / Down", "speed"},
+                                         {"S", "screenshot"},         {"H", "hide help"}};
+                for (const auto& kd : keys) {
+                    if (y > H - 26) break;
+                    text(kd[0], x, y, 12.5f, kInk2);
+                    text(kd[1], x + 80, y, 12.5f, kInk3);
+                    y += 17;
                 }
             }
         }
-        EndDrawing();
+        EndMode2D();
+        EndTextureMode();
 
-        ++frames;
-        if (!screenshot.empty() && s.valid && s.t >= auto_steps && frames > 5) {
-            TakeScreenshot(screenshot.c_str());
-            break;
+        if (!pending_shot.empty() && s.valid) {
+            export_png(rt, (int)std::lround(W * out_k), (int)std::lround(H * out_k), pending_shot);
+            pending_shot.clear();
+            if (auto_shot) break;
         }
+
+        BeginDrawing();
+        ClearBackground(kBg);
+        // fit the canvas into the window (exact 1:2 in interactive mode -> 2x2 box filter)
+        const float fit = std::min(Wwin / W, Hwin / H);
+        const float dw = W * fit, dh = H * fit;
+        DrawTexturePro(rt.texture, {0, 0, (float)rt.texture.width, -(float)rt.texture.height},
+                       {(Wwin - dw) / 2, (Hwin - dh) / 2, dw, dh}, {0, 0}, 0, WHITE);
+        EndDrawing();
     }
 
     sh.quit = true;
     sim.join();
+    if (rt.id) UnloadRenderTexture(rt);
     CloseWindow();
     return 0;
 }

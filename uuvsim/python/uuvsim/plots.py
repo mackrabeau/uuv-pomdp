@@ -17,6 +17,7 @@ PALETTE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#4
 SERIES_COLORS = {
     # policies
     "mcts": PALETTE[0], "rh": PALETTE[1], "greedy": PALETTE[2], "lawnmower": PALETTE[3], "random": PALETTE[4],
+    "dest": PALETTE[6],
     # filters
     "rbpf": PALETTE[0], "factored": PALETTE[1],
 }
@@ -30,6 +31,7 @@ METRIC_LABELS = {
     "disc_cost": r"discounted cost $\sum_s \beta^s \tilde c$",
     "mine_exposure": "mine exposure (cumulative steps)",
     "obj_exposure": "object exposure (cumulative steps)",
+    "mine_strikes": "mine strikes (cumulative entries)",
     "H_pos": r"$H(\pi^{\mathrm{pos}}_t)$",
     "p_true_pos": r"$\pi^{\mathrm{pos}}_t(p^*)$",
 }

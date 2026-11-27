@@ -29,8 +29,8 @@ import uuvsim
 from uuvsim.plots import plot_curves
 from uuvsim.stats import paired_diff
 
-PLOT_METRICS = ["hamming", "msee_pos", "map_accuracy", "disc_cost", "mine_exposure", "H_fact"]
-TABLE_METRICS = ["hamming", "map_accuracy", "msee_pos", "mine_exposure", "obj_exposure", "disc_cost", "plan_ms"]
+PLOT_METRICS = ["hamming", "msee_pos", "map_accuracy", "disc_cost", "mine_strikes", "H_fact"]
+TABLE_METRICS = ["hamming", "map_accuracy", "msee_pos", "mine_strikes", "mine_exposure", "obj_exposure", "disc_cost", "plan_ms"]
 
 
 def parse_value(v: str):
@@ -53,7 +53,7 @@ def make_config(args, info: str) -> uuvsim.Config:
         k, v = kv.split("=", 1)
         if not hasattr(cfg, k):
             raise SystemExit(f"unknown config field: {k}")
-        setattr(cfg, k, parse_value(v))
+        setattr(cfg, k, [float(x) for x in v.split(",")] if k in ("q", "world_q") else parse_value(v))
     cfg.validate()
     return cfg
 
@@ -88,14 +88,14 @@ def run_group(name, cfg, policy, args, pool, wb_group):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n", type=int, default=20)
-    ap.add_argument("--r", type=int, default=2)
+    ap.add_argument("--r", type=int, default=3)
     ap.add_argument("--slip", type=float, default=0.1)
     ap.add_argument("--horizon", type=int, default=200)
     ap.add_argument("--particles", type=int, default=200)
     ap.add_argument("--known-position", action="store_true")
     ap.add_argument("--boundary", default="clip", choices=["clip", "water"])
     ap.add_argument("--filter", default="rbpf", choices=["rbpf", "factored"])
-    ap.add_argument("--policies", nargs="+", default=["random", "lawnmower", "greedy", "rh", "mcts"])
+    ap.add_argument("--policies", nargs="+", default=["random", "lawnmower", "greedy", "rh", "mcts", "dest"])
     ap.add_argument("--info", default="shannon", choices=["shannon", "rao", "both"])
     ap.add_argument("--episodes", type=int, default=16)
     ap.add_argument("--seed", type=int, default=0)
@@ -166,7 +166,7 @@ def main():
         json.dump({"args": vars(args), "config": make_config(args, infos[0]).to_dict()}, fh, indent=2)
     series = {name: {m: np.stack([l[m] for l in logs]) for m in PLOT_METRICS} for name, logs in results.items()}
     plot_curves(series, PLOT_METRICS, os.path.join(args.out, f"curves_{tag}.png"),
-                nonneg=("hamming", "msee_pos", "mine_exposure"))
+                nonneg=("hamming", "msee_pos", "mine_strikes"))
 
 
 if __name__ == "__main__":

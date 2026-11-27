@@ -84,25 +84,41 @@ def plot(rows, args, path):
 
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
     _style(ax)
-    for pol in args.policies:
+    for i, pol in enumerate(args.policies):
         rs = [r for r in rows if r["policy"] == pol]
         x = [r["mine_strikes"][0] for r in rs]
         y = [r["hamming"][0] for r in rs]
         c = color_for(pol)
         ax.errorbar(x, y, xerr=[r["mine_strikes"][1] for r in rs], yerr=[r["hamming"][1] for r in rs],
-                    color=c, linewidth=2, marker="o", markersize=7, capsize=3, label=pol)
-        picks = {id(r): r for r in rs[:: max(1, len(rs) // 3)] + [rs[-1]]}.values()
-        for r in picks:
-            ax.annotate(f"{r['strike_mine']:g}", (r["mine_strikes"][0], r["hamming"][0]), textcoords="offset points",
-                        xytext=(6, 4), fontsize=8, color="#52514e")
+                    color=c, linewidth=1.5, marker="o", markersize=5, capsize=2, elinewidth=0.8,
+                    alpha=0.95, label=pol)
+        # label every point with its strike cost; policies on opposite sides so labels do not collide
+        off, ha = ((7, 5), "left") if i % 2 == 0 else ((-7, -11), "right")
+        # points that (nearly) coincide share one label, e.g. "300, 1000"
+        yr = (max(y) - min(y)) or 1.0
+        groups = []
+        for r in rs:
+            px, py = r["mine_strikes"][0], r["hamming"][0]
+            for g in groups:
+                gx, gy = g[0]["mine_strikes"][0], g[0]["hamming"][0]
+                if abs(np.log10(1 + px) - np.log10(1 + gx)) < 0.05 and abs(py - gy) < 0.03 * yr:
+                    g.append(r)
+                    break
+            else:
+                groups.append([r])
+        for g in groups:
+            ax.annotate(", ".join(f"{r['strike_mine']:g}" for r in g), (g[0]["mine_strikes"][0], g[0]["hamming"][0]),
+                        textcoords="offset points", xytext=off, ha=ha, fontsize=7.5, color=c)
     ax.set_xscale("symlog", linthresh=1)
     ax.set_xlabel(f"mine strikes per episode (T={args.horizon})", fontsize=9, color="#52514e")
     ax.set_ylabel(r"final map error $\mathbb{E}[d_H(M,M^*)]$", fontsize=9, color="#52514e")
-    qs = "uniform" if not getattr(args, "q", None) else "q=(" + ", ".join(f"{v:g}" for v in args.q) + ")"
-    ax.set_title(f"safety vs mapping, n={args.n}, {qs} (labels: strike cost)", fontsize=10)
+    qs = "uniform prior" if not getattr(args, "q", None) else "prior q = (" + ", ".join(f"{v:g}" for v in args.q) + ")"
+    ax.set_title(f"Safety vs mapping, n = {args.n}, {qs}", fontsize=10, loc="left")
+    ax.text(1.0, 1.02, "point labels: strike cost", transform=ax.transAxes, ha="right", va="bottom",
+            fontsize=8, color="#52514e")
     ax.legend(frameon=False, fontsize=9)
     fig.tight_layout()
-    fig.savefig(path, dpi=160)
+    fig.savefig(path, dpi=200)
     plt.close(fig)
     print(f"  wrote {path}")
 
