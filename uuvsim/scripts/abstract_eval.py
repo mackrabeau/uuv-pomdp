@@ -3,12 +3,17 @@
 Paired on the paper seed block, hunt setup, both worlds. Variants: dest
 (default), abstract (default), and either ablations (--set ablation: no
 Relocalize, no macro commitment, no shield-aware paths) or search budgets
-(--set budget: depth x simulations). Reports success, strike-free
+(--set budget: depth x simulations), or dest ablations (--set dest: the
+base policy alone, rollout default = stay / random, single moves only),
+or the final comparison (--set final: InspectCluster, H_pos-gated
+Relocalize, and the old ablations on current code). Reports success, strike-free
 success, strikes, map error, time to complete, paired differences against
 dest, the effort / speed table, and which macro wins per step.
 
     python uuvsim/scripts/abstract_eval.py                  # 64 seeds, both worlds
     python uuvsim/scripts/abstract_eval.py --set budget     # depth / simulations
+    python uuvsim/scripts/abstract_eval.py --set dest       # why dest works -> results/dest_ablation
+    python uuvsim/scripts/abstract_eval.py --set final      # -> results/abstract_final
     python uuvsim/scripts/abstract_eval.py --episodes 8     # quick
 """
 
@@ -28,7 +33,9 @@ from uuvsim.stats import mean_ci, paired_diff
 
 from paper_figures import INSPECT, STAY, effort_table, first_step  # same effort / speed metrics
 
-MACROS = {1: "go home", 5: "go region", 9: "clear region", 6: "relocalize", 7: "scan", 8: "inspect", -1: "fallback"}
+MACROS = {1: "go home", 5: "go region", 9: "clear region", 6: "relocalize", 7: "scan", 8: "inspect",
+          10: "inspect cluster", -1: "fallback"}
+KINDS = {0: "single move", 1: "go home", 2: "area target", 3: "sweep", 4: "frontier", -1: "fallback"}  # dest
 WORLDS = [("prior world", {}), ("sparse world", {"world_mines": 4, "world_objects": 8})]
 ABLATION = [("dest", "dest", {}),
             ("abstract", "abstract", {}),
@@ -43,15 +50,38 @@ BUDGET = [("dest", "dest", {}),
           ("abstract d5 s120", "abstract", {"abs_depth": 5}),
           ("abstract d5 s400", "abstract", {"abs_depth": 5, "abs_sims": 400}),
           ("abstract d5 s400, no relocalize", "abstract", {"abs_depth": 5, "abs_sims": 400, "abs_reloc": False})]
-SETS = {"ablation": ABLATION, "budget": BUDGET}
+# why dest works: the base policy alone vs the rollout over it, other rollout
+# defaults, single moves only (no area / frontier / sweep candidates)
+DEST = [("dest", "dest", {}),
+        ("base policy alone", "base", {}),
+        ("dest, rollout default = stay", "dest", {"dest_base": 1}),
+        ("dest, rollout default = random move", "dest", {"dest_base": 2}),
+        ("dest, single moves only", "dest", {"dest_area_targets": 0, "dest_frontier_targets": 0, "dest_sweep": False})]
+# final comparison; H_pos threshold 0.3 nats: between the mean H_pos of
+# successful (0.19) and failed (0.43) dest missions, prior world
+# (research_notes/abstract_planner.md); fixed before the run, not tuned
+FINAL = [("dest", "dest", {}),
+         ("abstract", "abstract", {}),
+         ("abstract + inspect cluster", "abstract", {"abs_inspect_cluster": True}),
+         ("abstract + reloc if H_pos > 0.3", "abstract", {"abs_reloc_hpos": 0.3}),
+         ("abstract + cluster + reloc H_pos", "abstract", {"abs_inspect_cluster": True, "abs_reloc_hpos": 0.3}),
+         ("abstract, no relocalize", "abstract", {"abs_reloc": False}),
+         ("abstract, no commit", "abstract", {"abs_commit": False}),
+         ("abstract, no shield-aware paths", "abstract", {"abs_shield_paths": False})]
+SETS = {"ablation": ABLATION, "budget": BUDGET, "dest": DEST, "final": FINAL}
+OUTS = {"ablation": "results/abstract_eval", "budget": "results/abstract_budget", "dest": "results/dest_ablation",
+        "final": "results/abstract_final"}
 SEED0 = 700_000  # paper seed block (paper_figures.py)
 
 
-def metrics(logs, secs):
+def metrics(logs, secs, pol="abstract"):
     succ = np.array([float(l["complete"][-1]) for l in logs])
     strikes = np.array([float(l["mine_strikes"][-1]) for l in logs])
     t_end = np.array([len(l["t"]) - 1 for l in logs], float)
     choice = np.concatenate([l["choice"][1:] for l in logs]).astype(int)
+    action = np.concatenate([l["action"][1:] for l in logs]).astype(int)
+    labels = KINDS if pol in ("dest", "base") else MACROS
+    insp = action == INSPECT
     return {
         "success": succ.tolist(),
         "clean": (succ * (strikes == 0)).tolist(),
@@ -65,7 +95,10 @@ def metrics(logs, secs):
         "t_complete": float(np.median(t_end[succ > 0])) if succ.any() else float("nan"),
         "plan_ms": float(np.mean(np.concatenate([l["plan_ms"][1:] for l in logs]))),
         "secs": secs,
-        "choice": {MACROS[k]: float(np.mean(choice == k)) for k in MACROS},
+        "choice": {labels[k]: float(np.mean(choice == k)) for k in labels},
+        # executed inspects: share of steps, and which candidate / macro chose them
+        "inspect_share": float(np.mean(insp)),
+        "inspect_by": {labels[k]: float(np.mean(choice[insp] == k)) if insp.any() else float("nan") for k in labels},
     }
 
 
@@ -84,7 +117,7 @@ def main():
     ap.add_argument("--out", default=None, help="default results/abstract_eval (ablation) or results/abstract_budget")
     args = ap.parse_args()
     VARIANTS = SETS[args.set]
-    args.out = args.out or ("results/abstract_eval" if args.set == "ablation" else "results/abstract_budget")
+    args.out = args.out or OUTS[args.set]
     os.makedirs(args.out, exist_ok=True)
     seeds = list(range(SEED0, SEED0 + args.episodes))
     md = [f"# abstract planner vs dest, {args.set} set (hunt, n=20, T={args.horizon}, {args.episodes} paired seeds, "
@@ -96,7 +129,7 @@ def main():
             cfg = make_config("hunt", [], n=20, horizon=args.horizon, **wover, **over)
             t0 = time.time()
             logs = uuvsim.run_batch(cfg, "rbpf", pol, seeds, threads=args.threads)
-            res[name] = metrics(logs, time.time() - t0)
+            res[name] = metrics(logs, time.time() - t0, pol)
             print(f"  {world}: {name} done ({res[name]['secs']:.0f} s)", flush=True)
         raw[world] = res
         ref = res["dest"]
@@ -112,13 +145,38 @@ def main():
                       + " | " + ("—" if same else f"{100 * q['diff']:+.1f} ± {100 * q['ci']:.1f} pp{' *' if q['significant'] else ''}")
                       + " |")
         md.append("")
+        if "abstract" in res and args.set == "final":
+            ab = res["abstract"]
+            md.append("Paired differences vs abstract (default):\n")
+            md.append("| variant | Δ success | Δ strike-free | Δ strikes | Δ map error |\n|---|---|---|---|---|")
+            for name, r in res.items():
+                if name in ("dest", "abstract"):
+                    continue
+                cells = []
+                for key, sc in (("success", 100), ("clean", 100), ("strikes", 1), ("hamming", 1)):
+                    p = paired_diff(np.asarray(r[key]) * sc, np.asarray(ab[key]) * sc)
+                    unit = " pp" if sc == 100 else ""
+                    cells.append(f"{p['diff']:+.{1 if sc == 100 else 2}f} ± {p['ci']:.{1 if sc == 100 else 2}f}{unit}"
+                                 f"{' *' if p['significant'] else ''}")
+                md.append(f"| {name} | " + " | ".join(cells) + " |")
+            md.append("")
         effort_table(md, res)
-        md.append("Winning macro per step (share of steps):\n")
-        abs_names = [n for n, pol, _ in VARIANTS if pol == "abstract"]
-        md.append("| macro | " + " | ".join(abs_names) + " |\n|---|" + "---|" * len(abs_names))
-        for k in MACROS.values():
-            md.append(f"| {k} | " + " | ".join(f"{100 * res[n]['choice'][k]:.1f} %" for n in abs_names) + " |")
+        md.append("Inspects (share of executed steps; who chose them):\n")
+        md.append("| variant | inspect steps | chosen by |\n|---|---|---|")
+        for name, r in res.items():
+            by = ", ".join(f"{k} {100 * v:.0f} %" for k, v in r["inspect_by"].items() if v == v and v > 0.005)
+            md.append(f"| {name} | {100 * r['inspect_share']:.1f} % | {by or '—'} |")
         md.append("")
+        for title, pols, labels in (("Winning macro per step (share of steps):", ("abstract",), MACROS),
+                                    ("Winning dest candidate per step (share of steps):", ("dest", "base"), KINDS)):
+            names = [n for n, pol, _ in VARIANTS if pol in pols]
+            if not names:
+                continue
+            md.append(title + "\n")
+            md.append("| choice | " + " | ".join(names) + " |\n|---|" + "---|" * len(names))
+            for k in labels.values():
+                md.append(f"| {k} | " + " | ".join(f"{100 * res[n]['choice'][k]:.1f} %" for n in names) + " |")
+            md.append("")
     md.append("* = paired 95 % CI excludes 0.\n")
     with open(os.path.join(args.out, "raw.json"), "w", encoding="utf-8") as fh:
         json.dump(raw, fh)
