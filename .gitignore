@@ -33,6 +33,9 @@ CLAUDE.local.md
 MISTAKES.md
 
 /research_notes/
+README.md
+/.claude
+/claude-home
 
 # LaTeX build artifacts
 /paper/latex/main.*
