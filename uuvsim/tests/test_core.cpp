@@ -204,7 +204,11 @@ static void test_open_water() {
                 const int a = rng.below(m.active_actions());
                 pos = m.sample_next(pos, a, rng);
                 Obs y = m.sample_observation(map, pos, rng);
-                CHECK(bnd == "clip" || y.mask == (uint64_t(1) << m.obs_len) - 1, "water: every offset reads");
+                {
+                    bool all = true;
+                    for (int o = 0; o < m.obs_len; ++o) all &= y.mask.test(o);
+                    CHECK(bnd == "clip" || all, "water: every offset reads");
+                }
                 ex->update(a, y, frng);
                 pf->update(a, y, frng);
                 max_hpos = std::max(max_hpos, shannon_pos(ex->pos_marginal()));

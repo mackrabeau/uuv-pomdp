@@ -1,5 +1,6 @@
 #include "uuv/model.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -33,12 +34,12 @@ void Config::validate() const {
     if (shield_delta < 0 || shield_delta > 1) throw std::invalid_argument("shield_delta must be in [0,1]");
     if (particles < 1) throw std::invalid_argument("particles must be >= 1");
     {
-        int disk = 0;  // sensor offsets ||delta|| <= r must fit the 64-bit mask
+        int disk = 0;  // sensor offsets ||delta|| <= r must fit the offset mask
         for (int di = -r; di <= r; ++di)
             for (int dj = -r; dj <= r; ++dj) disk += di * di + dj * dj <= r * r;
         const int idn = inspect ? (2 * id_radius + 1) * (2 * id_radius + 1) : 0;
-        if (disk + idn > 64)
-            throw std::invalid_argument("sonar disk + identification square exceed the 64-bit offset mask");
+        if (disk + idn > ObsMask::kMaxOffsets)
+            throw std::invalid_argument("sonar disk + identification square exceed the 256-bit offset mask (r <= 8)");
     }
     if (!world_q.empty()) {
         if ((int)world_q.size() != L) throw std::invalid_argument("world_q must have L entries");
@@ -152,29 +153,29 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
     // footprints Delta(p)
     foot_.resize(num_cells);
     outside_.resize(num_cells);
-    mask_.assign(num_cells, 0);
+    mask_.assign(num_cells, ObsMask{});
     const bool water = cfg_.boundary == "water";
     foot_id_.resize(num_cells);
-    mask_id_.assign(num_cells, 0);
+    mask_id_.assign(num_cells, ObsMask{});
     for (int k = 0; k < num_cells; ++k) {
         const int i = row(k), j = col(k);
         for (int o = sonar_len; o < obs_len; ++o) {  // identification sensor: in-grid cells only
             const int ii = i + offsets_[o].di, jj = j + offsets_[o].dj;
             if (ii < 0 || ii >= n || jj < 0 || jj >= n) continue;
             foot_id_[k].push_back({o, cell(ii, jj)});
-            mask_id_[k] |= (uint64_t(1) << o);
+            mask_id_[k].set(o);
         }
         for (int o = 0; o < sonar_len; ++o) {
             const int ii = i + offsets_[o].di, jj = j + offsets_[o].dj;
             if (ii < 0 || ii >= n || jj < 0 || jj >= n) {
                 if (water) {
                     outside_[k].push_back(o);
-                    mask_[k] |= (uint64_t(1) << o);
+                    mask_[k].set(o);
                 }
                 continue;
             }
             foot_[k].push_back({o, cell(ii, jj)});
-            mask_[k] |= (uint64_t(1) << o);
+            mask_[k].set(o);
         }
     }
 
@@ -202,11 +203,15 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
 
     // safety geometry
     prox_.resize(num_cells);
+    // local window scan (row-major, so the same cells in the same order as
+    // the old all-pairs loop); O(n^2 d_min^2) instead of O(n^4)
+    const int dm = (int)std::floor(cfg_.d_min);
     for (int p = 0; p < num_cells; ++p)
-        for (int k = 0; k < num_cells; ++k) {
-            const double di = row(p) - row(k), dj = col(p) - col(k);
-            if (std::sqrt(di * di + dj * dj) <= cfg_.d_min) prox_[p].push_back(k);
-        }
+        for (int ii = std::max(0, row(p) - dm); ii <= std::min(n - 1, row(p) + dm); ++ii)
+            for (int jj = std::max(0, col(p) - dm); jj <= std::min(n - 1, col(p) + dm); ++jj) {
+                const double di = row(p) - ii, dj = col(p) - jj;
+                if (std::sqrt(di * di + dj * dj) <= cfg_.d_min) prox_[p].push_back(cell(ii, jj));
+            }
     lambda_.assign(L, 0.0);
     if (L > 1) lambda_[1] = cfg_.lambda_mine;
     if (L > 2) lambda_[2] = cfg_.lambda_obj;

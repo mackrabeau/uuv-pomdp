@@ -9,6 +9,7 @@
 //     -1 where the offset is out of bounds. Readings are relative to the
 //     TRUE position, which the agent does not know.
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -22,9 +23,20 @@ struct Offset { int di, dj; double dist; };
 struct FootEntry { int off; int cell; };   // offset index -> absolute cell
 struct Trans { int pos; double prob; };
 
+// bitmask over sensor offsets (up to kMaxOffsets): bit o set iff offset o
+// produced a reading. 256 bits allow a sonar radius up to r = 8.
+struct ObsMask {
+    static constexpr int kMaxOffsets = 256;
+    std::array<uint64_t, kMaxOffsets / 64> w{};
+    void set(int o) { w[o >> 6] |= uint64_t(1) << (o & 63); }
+    bool test(int o) const { return (w[o >> 6] >> (o & 63)) & 1; }
+    bool operator==(const ObsMask& b) const { return w == b.w; }
+    bool operator!=(const ObsMask& b) const { return w != b.w; }
+};
+
 struct Obs {
     std::vector<int8_t> y;  // reading per offset, -1 = no reading
-    uint64_t mask = 0;      // bit o set iff offset o produced a reading
+    ObsMask mask;           // bit o set iff offset o produced a reading
     int pos_hint = -1;      // true position (known_position mode only)
     int sensor = 0;         // 0 survey sonar, 1 identification sensor (inspect)
 };
@@ -91,7 +103,7 @@ public:
     const std::vector<FootEntry>& footprint(int pos, int sensor = 0) const {
         return sensor ? foot_id_[pos] : foot_[pos];
     }
-    uint64_t mask(int pos, int sensor = 0) const { return sensor ? mask_id_[pos] : mask_[pos]; }
+    const ObsMask& mask(int pos, int sensor = 0) const { return sensor ? mask_id_[pos] : mask_[pos]; }
     int sonar_len = 0;
 
     // boundary = "water": offsets that fall outside the grid (known water)
@@ -141,10 +153,10 @@ private:
     std::vector<double> rho_;
     std::vector<std::vector<Trans>> trans_;
     std::vector<std::vector<FootEntry>> foot_;
-    std::vector<uint64_t> mask_;
+    std::vector<ObsMask> mask_;
     std::vector<std::vector<int>> outside_;
     std::vector<std::vector<FootEntry>> foot_id_;
-    std::vector<uint64_t> mask_id_;
+    std::vector<ObsMask> mask_id_;
     std::vector<int> no_outside_;
     std::vector<std::vector<int>> prox_;
     std::vector<double> lambda_, strike_;

@@ -77,7 +77,7 @@ Obs make_obs(const Model& m, py::array_t<int8_t, py::array::c_style | py::array:
     Obs o;
     o.y.assign(y.data(), y.data() + m.obs_len);
     for (int i = 0; i < m.obs_len; ++i)
-        if (o.y[i] >= 0) o.mask |= (uint64_t(1) << i);
+        if (o.y[i] >= 0) o.mask.set(i);
     o.pos_hint = pos_hint;
     return o;
 }

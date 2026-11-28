@@ -49,6 +49,8 @@ if(UUV_BUILD_TESTS)
   add_test(NAME uuv_tests COMMAND uuv_tests)
   add_executable(uuv_bench tests/bench.cpp)
   target_link_libraries(uuv_bench PRIVATE uuvcore)
+  add_executable(uuv_hashes tests/hashes.cpp)
+  target_link_libraries(uuv_hashes PRIVATE uuvcore)
 endif()
 
 # ---------------------------------------------------------------- viewer
