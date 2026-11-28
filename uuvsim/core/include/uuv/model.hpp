@@ -24,7 +24,8 @@ struct FootEntry { int off; int cell; };   // offset index -> absolute cell
 struct Trans { int pos; double prob; };
 
 // bitmask over sensor offsets (up to kMaxOffsets): bit o set iff offset o
-// produced a reading. 256 bits allow a sonar radius up to r = 8.
+// produced a reading. 256 bits allow a sonar radius up to r = 9
+// (253 offsets; r = 8 if the identification sensor is on).
 struct ObsMask {
     static constexpr int kMaxOffsets = 256;
     std::array<uint64_t, kMaxOffsets / 64> w{};

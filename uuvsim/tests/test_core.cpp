@@ -678,9 +678,11 @@ static void test_inf_mask() {
     {
         Config c;
         c.n = 25;
-        c.r = 9;
+        c.r = 9;  // disk of 253 offsets: still fits the 256-bit mask
         c.p0 = 12 * 25 + 12;
-        CHECK(config_throws(c), "r=9 must throw (offset mask holds r <= 8)");
+        CHECK(!config_throws(c), "r=9 must validate (253 offsets <= 256)");
+        c.r = 10;  // 317 offsets
+        CHECK(config_throws(c), "r=10 must throw (exceeds the 256-bit offset mask)");
     }
     Config c;
     c.n = 25;

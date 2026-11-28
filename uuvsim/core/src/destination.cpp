@@ -88,8 +88,14 @@ public:
         // up to k cells of pool, nearest first, spaced >= r apart
         auto spread = [&](const std::vector<int>& pool, int k) {
             std::vector<int> sorted = pool, out;
-            std::sort(sorted.begin(), sorted.end(),
-                      [&](int x, int y) { return chebyshev(m_, est, x) < chebyshev(m_, est, y); });
+            const auto nearer = [&](int x, int y) { return chebyshev(m_, est, x) < chebyshev(m_, est, y); };
+            // boundary = "unknown": stable ties (row-major order) so the choice does
+            // not depend on far cells in the pool, i.e. on the window size. Other
+            // boundaries keep std::sort, so existing results stay bit-identical.
+            if (m_.unknown_boundary())
+                std::stable_sort(sorted.begin(), sorted.end(), nearer);
+            else
+                std::sort(sorted.begin(), sorted.end(), nearer);
             for (int x : sorted) {
                 if ((int)out.size() >= k) break;
                 bool far = true;
