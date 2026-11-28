@@ -89,6 +89,7 @@ private:
 
     Model model_;
     uint64_t seed_;
+    uint64_t world_seed_ = 0;  // translation-invariant world hash seed (boundary=unknown)
     std::unique_ptr<Belief> belief_;
     std::unique_ptr<Policy> policy_;
     Rng filter_rng_, policy_rng_;

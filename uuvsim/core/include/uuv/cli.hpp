@@ -43,6 +43,8 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "id_acc") return D(c.id_acc);
     if (key == "mission") { c.mission = (val == "1" || val == "true"); return true; }
     if (key == "home_size") return I(c.home_size);
+    if (key == "home_r0") return I(c.home_r0);
+    if (key == "home_c0") return I(c.home_c0);
     if (key == "area_r0") return I(c.area_r0);
     if (key == "area_r1") return I(c.area_r1);
     if (key == "area_c0") return I(c.area_c0);
