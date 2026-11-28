@@ -90,7 +90,7 @@ def make_z2(horizon, r=4, mine_density=0.02, object_density=0.02, area=(5, 12, -
         raise ValueError(f"area {area} outside the window (n={n}, centre {c})")
     if not (ar1 < h0 or ar0 > h0 + home_size - 1 or ac1 < h0 or ac0 > h0 + home_size - 1):
         raise ValueError("area overlaps the home square")
-    kw = {**COMMON, "n": n, "p0": c * n + c, "horizon": int(horizon), "q": [],
+    kw = {**COMMON, "n": n, "p0": c * n + c, "horizon": int(horizon), "r": int(r), "q": [],
           "world_q": [1.0 - mine_density - object_density, mine_density, object_density],
           "boundary": "unknown", "mission": True, "lambda_move": 0.5, "home_size": home_size,
           "home_r0": h0, "home_c0": h0, "area_r0": ar0, "area_r1": ar1, "area_c0": ac0, "area_c1": ac1, **kw}
