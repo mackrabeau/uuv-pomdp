@@ -67,6 +67,9 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["area_mines_total"] = col([](const StepRecord& r) { return r.area_mines_total; });
     d["cc_lambda"] = col([](const StepRecord& r) { return r.cc_lambda; });
     d["cc_hat"] = col([](const StepRecord& r) { return r.cc_hat; });
+    d["edge_margin"] = col([](const StepRecord& r) { return r.edge_margin; });
+    d["area_hamming"] = col([](const StepRecord& r) { return r.area_hamming; });
+    d["area_accuracy"] = col([](const StepRecord& r) { return r.area_accuracy; });
     d["choice"] = col([](const StepRecord& r) { return r.choice; });
     return d;
 }
@@ -192,6 +195,8 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("id_acc", &Config::id_acc)
         .def_readwrite("mission", &Config::mission)
         .def_readwrite("home_size", &Config::home_size)
+        .def_readwrite("home_r0", &Config::home_r0)
+        .def_readwrite("home_c0", &Config::home_c0)
         .def_readwrite("area_r0", &Config::area_r0)
         .def_readwrite("area_r1", &Config::area_r1)
         .def_readwrite("area_c0", &Config::area_c0)
@@ -215,7 +220,7 @@ PYBIND11_MODULE(_core, mod) {
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
                                   "pw_k", "pw_alpha", "rollout_eps", "threads", "eval", "value_net", "boundary", "initial_scan", "safe_launch", "world_q",
                                   "world_mines", "world_objects", "mcts_cc", "cc_budget", "path_risk_weight", "path_block",
-                                  "mission", "home_size", "area_r0", "area_r1", "area_c0", "area_c1", "clear_target",
+                                  "mission", "home_size", "home_r0", "home_c0", "area_r0", "area_r1", "area_c0", "area_c1", "clear_target",
                                   "declare_p", "lambda_clear", "lambda_move", "mission_reward", "dest_horizon", "dest_samples",
                                   "dest_area_targets", "dest_frontier_targets", "dest_sweep", "abs_region", "abs_sims", "abs_scenarios", "abs_depth", "abs_macro_len",
                                   "abs_regions_k", "abs_ucb_c", "abs_reloc", "abs_commit", "abs_shield_paths", "dest_base",

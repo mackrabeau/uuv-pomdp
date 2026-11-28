@@ -28,14 +28,14 @@ Episode::Episode(const Config& cfg, const std::string& filter, const std::string
     belief_ = make_belief(filter, model_, cfg.p0);
     policy_ = make_policy(policy, model_);
     Rng map_rng(hash_seed(seed, kMap));
-    map_ = model_.sample_world(map_rng);
+    map_ = model_.sample_world(map_rng, &world_seed_);
     pos_ = cfg.p0;
     path_.push_back(pos_);
     if (cfg.initial_scan) {
         // observe at the known launch cell: a "stay" update with the position
         // pinned to p0 is exactly the observation-only update F(pi_0, y_0)
         Rng env(hash_seed(seed_, kInitScan));
-        last_obs_ = model_.sample_observation(map_, pos_, env);
+        last_obs_ = model_.sample_observation(map_, pos_, env, 0, world_seed_);
         last_obs_.pos_hint = pos_;
         belief_->update(model_.action_index(0, 0), last_obs_, filter_rng_);
     }
@@ -60,7 +60,7 @@ void Episode::step() {
     const int attempt = model_.sample_next(pos_, a, env);
     collided_ = model_.blocks() && attempt != pos_ && map_[attempt] == Model::kObject;
     if (!collided_) pos_ = attempt;
-    last_obs_ = model_.sample_observation(map_, pos_, env, model_.sensor_of(a));
+    last_obs_ = model_.sample_observation(map_, pos_, env, model_.sensor_of(a), world_seed_);
 
     t0 = std::chrono::steady_clock::now();
     belief_->update(a, last_obs_, filter_rng_);
@@ -131,6 +131,20 @@ void Episode::record(int action, double c_safe, double c_exp, double c_clear, do
         msee += pos[p] * std::sqrt(di * di + dj * dj);
     }
     r.msee_pos = msee;
+
+    int emin = m.edge_distance(pos_);
+    for (int p = 0; p < m.num_cells; ++p)
+        if (pos[p] > 0) emin = std::min(emin, m.edge_distance(p));
+    r.edge_margin = emin - m.r;
+    double ah = 0, ac = 0;
+    for (int k : m.area_cells()) {
+        const double* b = &cells[k * m.L];
+        ah += 1.0 - b[map_[k]];
+        ac += (int(std::max_element(b, b + m.L) - b) == map_[k]);
+    }
+    if (!m.area_cells().empty()) ac /= (double)m.area_cells().size();
+    r.area_hamming = ah;
+    r.area_accuracy = ac;
     r.p_true_pos = pos[pos_];
     r.H_pos = shannon_pos(pos);
     r.H_fact = r.H_pos + shannon_cells(cells, m.L);
