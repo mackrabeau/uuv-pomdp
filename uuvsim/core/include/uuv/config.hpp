@@ -30,6 +30,16 @@ struct Config {
     //   "clip"  no reading (paper Delta(p)); the clipping pattern leaks position
     //   "water" open water: offsets outside the grid read label 0 through rho,
     //           so the edge no longer reveals where the UUV is
+    //   "unknown" the grid is a window on the infinite grid Z^2
+    //           (research_notes/infinite_grid.md): offsets outside the window
+    //           read untracked cells with the prior q (likelihood
+    //           sum_l q(l) rho(y|l)); the true labels there come from the
+    //           hashed world (Model::world_label). Exact Z^2 while nothing
+    //           comes within r of the edge (StepRecord::edge_margin >= 0),
+    //           guaranteed for n >= 2(horizon + r) + 1 with p0 at the centre.
+    //           The true world is drawn per cell from a hash of the cell's
+    //           position relative to p0, so it is translation invariant:
+    //           the same seed gives the same world in any window size.
     std::string boundary = "clip";
     // observe y_0 at the (known) launch cell before the first move (paper:
     // observations arrive for t >= 0). Without it the first move is blind.
@@ -48,6 +58,7 @@ struct Config {
     // marked / neutralised) and drops out of the clearance product.
     bool mission = false;
     int home_size = 3;
+    int home_r0 = 0, home_c0 = 0;   // top-left cell of the home square (default: grid corner)
     int area_r0 = -1, area_r1 = -1, area_c0 = -1, area_c1 = -1;  // inclusive; -1 = default channel
     double clear_target = 0.95;
     double declare_p = 0.95;

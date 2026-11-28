@@ -80,6 +80,17 @@ public:
     int stay_action() const { return stay_; }
 
     int cell(int i, int j) const { return i * n + j; }
+    bool inside(int i, int j) const { return i >= 0 && i < n && j >= 0 && j < n; }
+    // boundary = "unknown": the grid is a window on Z^2 (Config::boundary)
+    bool unknown_boundary() const { return cfg_.boundary == "unknown"; }
+    // Chebyshev distance from cell k to the nearest window edge cell (0 on the edge)
+    int edge_distance(int k) const {
+        const int i = row(k), j = col(k);
+        int d = i < j ? i : j;
+        if (n - 1 - i < d) d = n - 1 - i;
+        if (n - 1 - j < d) d = n - 1 - j;
+        return d;
+    }
     int row(int k) const { return k / n; }
     int col(int k) const { return k % n; }
     int action_index(int di, int dj) const;
@@ -106,10 +117,14 @@ public:
     const ObsMask& mask(int pos, int sensor = 0) const { return sensor ? mask_id_[pos] : mask_[pos]; }
     int sonar_len = 0;
 
-    // boundary = "water": offsets that fall outside the grid (known water)
+    // boundary = "water" / "unknown": offsets that fall outside the grid
     const std::vector<int>& outside(int pos, int sensor = 0) const { return sensor ? no_outside_ : outside_[pos]; }
-    // prod over outside offsets of rho(y_o | water); 1 under "clip"
+    // prod over outside offsets of rho(y_o | water) ("water"), of
+    // sum_l q(l) rho(y_o | l) ("unknown"); 1 under "clip"
     double outside_likelihood(int pos, const Obs& y) const;
+    // reading distribution (length L) of an outside offset `off`, as the agent
+    // models it: rho(. | water) under "water", sum_l q(l) rho(. | l) under "unknown"
+    const double* outside_obs_dist(int off) const;
 
     // rho_delta(obs | true) for offset index `off`
     double rho(int off, int true_l, int obs_l) const { return rho_[(off * L + true_l) * L + obs_l]; }
@@ -137,9 +152,20 @@ public:
 
     // sampling the true system
     std::vector<int8_t> sample_map(Rng& rng) const;    // iid from the agent's prior q
-    std::vector<int8_t> sample_world(Rng& rng) const;  // the true map (world_* settings, safe_launch)
+    // the true map (world_* settings, safe_launch). Under "unknown" the map is
+    // drawn per cell by world_label from a world seed taken from rng, which is
+    // returned in *world_seed (0 otherwise); world count mode is not allowed there.
+    std::vector<int8_t> sample_world(Rng& rng, uint64_t* world_seed = nullptr) const;
+    // "unknown": true label of the Z^2 cell at window coordinates (i, j), which
+    // may lie outside the window. Depends only on (world_seed, i - row(p0),
+    // j - col(p0)) and the world settings (home square and safe launch included),
+    // and equals sample_world(...)[cell(i, j)] inside the window.
+    int world_label(uint64_t world_seed, int i, int j) const;
     int sample_next(int pos, int a, Rng& rng) const;
-    Obs sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor = 0) const;
+    // world_seed: under "unknown", outside offsets read world_label(world_seed, .)
+    // through rho (ignored otherwise)
+    Obs sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor = 0,
+                           uint64_t world_seed = 0) const;
 
 private:
     Config cfg_;

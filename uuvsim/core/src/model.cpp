@@ -238,7 +238,12 @@ std::vector<int8_t> Model::sample_map(Rng& rng) const {
     return m;
 }
 
-std::vector<int8_t> Model::sample_world(Rng& rng) const {
+// STUB (infinite-grid contract): agent A replaces these
+const double* Model::outside_obs_dist(int off) const { return rho_row(off, 0); }
+int Model::world_label(uint64_t, int, int) const { return 0; }
+
+std::vector<int8_t> Model::sample_world(Rng& rng, uint64_t* world_seed) const {
+    if (world_seed) *world_seed = 0;
     const Config& c = cfg_;
     const bool safe = c.safe_launch && L > 1;
     if (c.world_mines >= 0 || c.world_objects >= 0) {
@@ -293,7 +298,7 @@ double Model::outside_likelihood(int pos, const Obs& y) const {
     return lik;
 }
 
-Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor) const {
+Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor, uint64_t) const {
     Obs o;
     o.y.assign(obs_len, -1);
     o.sensor = sensor;

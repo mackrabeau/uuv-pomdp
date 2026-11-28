@@ -18,6 +18,15 @@ struct StepRecord {
     int t = 0;
     int action = -1;          // action taken at t-1 -> t (-1 at t=0)
     int true_pos = 0;
+    // boundary = "unknown": min over the true position and every position with
+    // belief mass of (edge_distance - r). < 0: the window edge was within sensor
+    // range, so the run is no longer exact Z^2. Large positive under other boundaries
+    // too (same formula); only meaningful for "unknown".
+    int edge_margin = 0;
+    // map error restricted to the clearance area A (window-size independent);
+    // 0 without a mission
+    double area_hamming = 0;   // sum over A of 1 - b_k(true label)
+    double area_accuracy = 0;  // fraction of A whose argmax label is correct
     // belief quality vs. truth (paper Sec. 4 metrics)
     double hamming = 0;       // MSEE_map: E[d_H(M, M*)] under cell marginals
     double msee_pos = 0;      // E[||p - p*||_2] under position marginal
