@@ -4,6 +4,7 @@
 #include <fstream>
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
 #include <string>
 
 #include "uuv/belief.hpp"
@@ -601,6 +602,424 @@ static void test_mission() {
     }
 }
 
+// ======================================================================
+// infinite grid (boundary = "unknown"): Stage 1 tests
+// Each T runs through guarded(), so a failure or exception in one does not
+// hide the others.
+// ======================================================================
+static void guarded(const char* name, void (*f)()) {
+    const int before = failures;
+    try {
+        f();
+    } catch (const std::exception& e) {
+        ++failures;
+        std::printf("  FAIL %s: unexpected exception: %s\n", name, e.what());
+    }
+    std::printf("  [%s] %s\n", name, failures == before ? "ok" : "FAILED");
+}
+
+static bool config_throws(const Config& c) {
+    try {
+        Model m(c);
+    } catch (const std::invalid_argument&) {
+        return true;
+    }
+    return false;
+}
+
+static int popcount_mask(const ObsMask& mk) {
+    int s = 0;
+    for (int o = 0; o < ObsMask::kMaxOffsets; ++o) s += mk.test(o);
+    return s;
+}
+
+// mission on a window with p0 at the centre: 3x3 home centred on p0, area rows
+// +4..+7 and cols -6..+6 relative to p0
+static Config inf_mission(int n, int T, int r = 3) {
+    Config c;
+    c.n = n;
+    c.r = r;
+    c.L = 3;
+    c.boundary = "unknown";
+    const int ci = n / 2;
+    c.p0 = ci * n + ci;
+    c.mission = true;
+    c.home_size = 3;
+    c.home_r0 = ci - 1;
+    c.home_c0 = ci - 1;
+    c.area_r0 = ci + 4;
+    c.area_r1 = ci + 7;
+    c.area_c0 = ci - 6;
+    c.area_c1 = ci + 6;
+    c.world_q = {0.94, 0.03, 0.03};
+    c.shield_delta = 0.02;
+    c.slip = 0.1;
+    c.stay_no_slip = true;
+    c.particles = 64;
+    c.dest_horizon = 15;
+    c.dest_samples = 2;
+    c.horizon = T;
+    return c;
+}
+
+// T1: 256-bit mask / large r
+static void test_inf_mask() {
+    for (int r = 5; r <= 8; ++r) {
+        Config c;
+        c.n = 25;
+        c.r = r;
+        c.p0 = 12 * 25 + 12;
+        CHECK(!config_throws(c), "r=%d must validate", r);
+        Model m(c);
+        const int centre = 12 * 25 + 12;
+        CHECK(popcount_mask(m.mask(centre)) == m.sonar_len, "r=%d interior mask has %d bits, sonar_len %d", r,
+              popcount_mask(m.mask(centre)), m.sonar_len);
+    }
+    {
+        Config c;
+        c.n = 25;
+        c.r = 9;
+        c.p0 = 12 * 25 + 12;
+        CHECK(config_throws(c), "r=9 must throw (offset mask holds r <= 8)");
+    }
+    Config c;
+    c.n = 25;
+    c.r = 6;
+    c.p0 = 12 * 25 + 12;
+    c.horizon = 15;
+    c.particles = 32;
+    c.stay_no_slip = true;
+    for (std::string f : {"rbpf", "factored"}) {
+        Episode ep(c, f, "random", 3);
+        ep.run();
+        CHECK((int)ep.log().size() == c.horizon + 1, "%s r=6 episode log size %d", f.c_str(), (int)ep.log().size());
+        Model m(c);
+        auto b = make_belief(f, m, c.p0);
+        Rng rng(5), frng(6);
+        auto map = m.sample_world(rng);
+        for (int s = 0; s < 3; ++s) {
+            Obs y = m.sample_observation(map, c.p0, rng);
+            b->update(m.stay_action(), y, frng);
+        }
+        const double pl = b->cell_marginals()[c.p0 * m.L + map[c.p0]];
+        CHECK(pl > 0.9, "%s: launch cell marginal on its true label %g after stay scans", f.c_str(), pl);
+    }
+}
+
+// T2: sensor model under "unknown"
+static void test_inf_sensor() {
+    Config c;
+    c.n = 15;
+    c.r = 3;
+    c.L = 3;
+    c.q = {0.7, 0.2, 0.1};
+    c.p0 = 7 * 15 + 7;
+    c.boundary = "unknown";
+    Model m(c);
+    const auto q = c.prior();
+    for (int p = 0; p < m.num_cells; ++p)
+        CHECK(popcount_mask(m.mask(p)) == m.sonar_len, "cell %d: mask has %d bits, expected all %d", p,
+              popcount_mask(m.mask(p)), m.sonar_len);
+    double worst = 0;
+    for (int o = 0; o < m.sonar_len; ++o) {
+        const double* d = m.outside_obs_dist(o);
+        for (int y = 0; y < m.L; ++y) {
+            double e = 0;
+            for (int l = 0; l < m.L; ++l) e += q[l] * m.rho(o, l, y);
+            worst = std::max(worst, std::abs(d[y] - e));
+        }
+    }
+    CHECK(worst < 1e-12, "outside_obs_dist deviates from sum_l q rho by %g", worst);
+    {  // "water": outside_obs_dist == rho_row(off, 0)
+        Config cw = c;
+        cw.boundary = "water";
+        Model mw(cw);
+        double w = 0;
+        for (int o = 0; o < mw.sonar_len; ++o)
+            for (int y = 0; y < mw.L; ++y) w = std::max(w, std::abs(mw.outside_obs_dist(o)[y] - mw.rho_row(o, 0)[y]));
+        CHECK(w < 1e-12, "water outside_obs_dist != rho_row(off,0): %g", w);
+    }
+    // the edge carries no position information under a prior-only belief
+    Rng rng(11);
+    const int edge = 0 * 15 + 7, corner = 0, centre = 7 * 15 + 7;
+    for (int rep = 0; rep < 5; ++rep) {
+        Obs y;
+        y.y.assign(m.obs_len, 0);
+        for (int o = 0; o < m.obs_len; ++o) y.y[o] = (int8_t)rng.below(m.L);
+        double lik[3] = {0, 0, 0};
+        int idx = 0;
+        for (int p : {edge, corner, centre}) {
+            y.mask = m.mask(p);
+            double prod = 1.0;
+            for (const auto& fe : m.footprint(p)) {
+                double s = 0;
+                for (int l = 0; l < m.L; ++l) s += m.cell_prior(fe.cell)[l] * m.rho(fe.off, l, y.y[fe.off]);
+                prod *= s;
+            }
+            double outp = 1.0;
+            for (int o : m.outside(p)) outp *= m.outside_obs_dist(o)[y.y[o]];
+            const double ol = m.outside_likelihood(p, y);
+            CHECK(std::abs(ol - outp) <= 1e-12 * std::max(outp, 1e-300), "p=%d outside_likelihood %g != product %g", p,
+                  ol, outp);
+            lik[idx++] = prod * ol;
+        }
+        const double ref = lik[2];
+        CHECK(std::abs(lik[0] - ref) <= 1e-12 * ref && std::abs(lik[1] - ref) <= 1e-12 * ref,
+              "rep %d: P(y|p) differs edge %g corner %g centre %g", rep, lik[0], lik[1], lik[2]);
+    }
+}
+
+// T3: the hashed world
+static void test_inf_world() {
+    auto cfg_for = [](int n) {
+        Config c;
+        c.n = n;
+        c.r = 3;
+        c.boundary = "unknown";
+        c.p0 = (n / 2) * n + n / 2;
+        c.world_q = {0.8, 0.1, 0.1};
+        return c;
+    };
+    Config c21 = cfg_for(21), c41 = cfg_for(41);
+    Model m21(c21), m41(c41);
+    Rng r1(77), r2(77);
+    uint64_t ws1 = 0, ws2 = 0;
+    auto map1 = m21.sample_world(r1, &ws1);
+    auto map2 = m41.sample_world(r2, &ws2);
+    CHECK(ws1 == ws2, "same Rng seed must give the same world seed (%llu vs %llu)", (unsigned long long)ws1,
+          (unsigned long long)ws2);
+    int bad = 0, bad_out = 0, bad_overlap = 0;
+    for (int i = 0; i < 21; ++i)
+        for (int j = 0; j < 21; ++j) {
+            if (map1[i * 21 + j] != m21.world_label(ws1, i, j)) ++bad;
+            if (map2[(i + 10) * 41 + (j + 10)] != map1[i * 21 + j]) ++bad_overlap;
+        }
+    for (int i = 0; i < 41; ++i)
+        for (int j = 0; j < 41; ++j)
+            if (map2[i * 41 + j] != m41.world_label(ws2, i, j)) ++bad;
+    for (int i = -8; i < 29; ++i)
+        for (int j = -8; j < 29; ++j)
+            if (m21.world_label(ws1, i, j) != m41.world_label(ws1, i + 10, j + 10)) ++bad_out;
+    CHECK(bad == 0, "sample_world vs world_label disagree at %d cells", bad);
+    CHECK(bad_overlap == 0, "n=21 and n=41 windows differ on the overlap at %d cells", bad_overlap);
+    CHECK(bad_out == 0, "world_label not translation invariant at %d coordinates (incl. outside the window)", bad_out);
+    {   // empirical mine fraction
+        Config c = cfg_for(101);
+        c.world_q = {0.96, 0.02, 0.02};
+        Model m(c);
+        Rng rng(5);
+        uint64_t ws = 0;
+        auto map = m.sample_world(rng, &ws);
+        int mines = 0;
+        for (int8_t v : map) mines += v == 1;
+        const double N = 101.0 * 101.0, frac = mines / N, sig = std::sqrt(0.02 * 0.98 / N);
+        CHECK(std::abs(frac - 0.02) < 4 * sig, "mine fraction %g, expected 0.02 +- %g", frac, 4 * sig);
+    }
+    {   // safe launch
+        Config c = cfg_for(9);
+        c.world_q = {0.3, 0.6, 0.1};
+        Model m(c);
+        int mines = 0;
+        for (int s = 0; s < 200; ++s) {
+            Rng rng(1000 + s);
+            uint64_t ws = 0;
+            auto map = m.sample_world(rng, &ws);
+            mines += map[c.p0] == 1 || m.world_label(ws, c.p0 / 9, c.p0 % 9) == 1;
+        }
+        CHECK(mines == 0, "launch cell was a mine in %d of 200 worlds", mines);
+    }
+    {   // ws == 0 under other boundaries
+        for (std::string b : {"water", "clip"}) {
+            Config c = cfg_for(9);
+            c.boundary = b;
+            Model m(c);
+            Rng rng(3);
+            uint64_t ws = 123;
+            m.sample_world(rng, &ws);
+            CHECK(ws == 0, "world seed must be 0 under %s, got %llu", b.c_str(), (unsigned long long)ws);
+        }
+    }
+}
+
+// T4: window invariance ("the edge has no effect"). A failure prints the policy,
+// the filter and the first diverging step; nothing is loosened silently.
+static void compare_windows(const std::string& filter, const std::string& policy, uint64_t seed) {
+    const int T = 25, r = 3;
+    const int n1 = 2 * (T + r) + 1, n2 = n1 + 10;
+    Config c1 = inf_mission(n1, T, r), c2 = inf_mission(n2, T, r);
+    Episode e1(c1, filter, policy, seed), e2(c2, filter, policy, seed);
+    e1.run();
+    e2.run();
+    const auto &l1 = e1.log(), &l2 = e2.log();
+    const std::string tag = "[" + filter + "/" + policy + "]";
+    CHECK(l1.size() == l2.size(), "%s log lengths differ: %d vs %d", tag.c_str(), (int)l1.size(), (int)l2.size());
+    const size_t len = std::min(l1.size(), l2.size());
+    int first = -1;
+    for (size_t t = 0; t < len && first < 0; ++t) {
+        const auto &a = l1[t], &b = l2[t];
+        const int dr1 = a.true_pos / n1 - n1 / 2, dc1 = a.true_pos % n1 - n1 / 2;
+        const int dr2 = b.true_pos / n2 - n2 / 2, dc2 = b.true_pos % n2 - n2 / 2;
+        if (a.action != b.action || dr1 != dr2 || dc1 != dc2 || std::abs(a.clearance - b.clearance) > 1e-9) {
+            first = (int)t;
+            CHECK(false,
+                  "%s first divergence at step %d: action %d vs %d, rel pos (%d,%d) vs (%d,%d), clearance %.12g vs %.12g",
+                  tag.c_str(), first, a.action, b.action, dr1, dc1, dr2, dc2, a.clearance, b.clearance);
+        }
+    }
+    for (size_t t = 0; t < l1.size(); ++t)
+        CHECK(l1[t].edge_margin >= 0, "%s n=%d edge_margin %d < 0 at step %d", tag.c_str(), n1, l1[t].edge_margin, (int)t);
+    for (size_t t = 0; t < l2.size(); ++t)
+        CHECK(l2[t].edge_margin >= 0, "%s n=%d edge_margin %d < 0 at step %d", tag.c_str(), n2, l2[t].edge_margin, (int)t);
+}
+
+static void test_inf_window_invariance() {
+    for (std::string f : {"rbpf", "factored"})
+        for (std::string p : {"random", "lawnmower", "dest"}) compare_windows(f, p, 7);
+}
+
+// T5: home square offset
+static void test_inf_home_offset() {
+    Config c;
+    c.n = 15;
+    c.mission = true;
+    c.home_size = 3;
+    c.home_r0 = 6;
+    c.home_c0 = 5;
+    c.p0 = 7 * 15 + 6;
+    c.area_r0 = 11, c.area_r1 = 13, c.area_c0 = 0, c.area_c1 = 14;
+    CHECK(!config_throws(c), "shifted home square must validate");
+    Model m(c);
+    CHECK(m.home_cells().size() == 9, "home has %d cells", (int)m.home_cells().size());
+    for (int k = 0; k < m.num_cells; ++k) {
+        const int i = k / 15, j = k % 15;
+        const bool home = i >= 6 && i < 9 && j >= 5 && j < 8;
+        CHECK(m.in_home(k) == home, "in_home(%d) wrong", k);
+        CHECK((m.cell_prior(k)[0] == 1.0) == home, "cell_prior one-hot empty iff home, cell %d", k);
+    }
+    {
+        Config b = c;
+        b.p0 = 0;
+        CHECK(config_throws(b), "p0 outside the home square must throw");
+        Config d = c;
+        d.area_r0 = 7, d.area_r1 = 9, d.area_c0 = 5, d.area_c1 = 9;
+        CHECK(config_throws(d), "area overlapping the home square must throw");
+    }
+    {   // default home unchanged
+        Config d;
+        d.n = 10;
+        d.mission = true;
+        Model md(d);
+        CHECK(md.home_cells().size() == 9 && md.in_home(0) && md.in_home(2 * 10 + 2) && !md.in_home(3 * 10 + 3),
+              "default home square must stay the top-left 3x3");
+    }
+    {   // the hashed world respects the home square
+        Config u = inf_mission(21, 10);
+        Model mu(u);
+        int bad = 0;
+        for (int s = 0; s < 20; ++s) {
+            Rng rng(50 + s);
+            uint64_t ws = 0;
+            auto map = mu.sample_world(rng, &ws);
+            for (int k : mu.home_cells()) bad += map[k] != 0 || mu.world_label(ws, k / 21, k % 21) != 0;
+        }
+        CHECK(bad == 0, "home cells must be empty in the true world (%d violations)", bad);
+    }
+}
+
+// T6: validation
+static void test_inf_validation() {
+    Config c = inf_mission(21, 10);
+    CHECK(!config_throws(c), "baseline unknown mission with explicit area must validate");
+    {
+        Config b = c;
+        b.mission = false;
+        b.world_mines = 5;
+        CHECK(config_throws(b), "unknown + world_mines must throw");
+        b.world_mines = -1;
+        b.world_objects = 2;
+        CHECK(config_throws(b), "unknown + world_objects must throw");
+    }
+    {
+        Config b = c;
+        b.area_r0 = b.area_r1 = b.area_c0 = b.area_c1 = -1;
+        CHECK(config_throws(b), "unknown + mission without explicit area must throw");
+        Config d = c;
+        d.area_c1 = -1;
+        CHECK(config_throws(d), "unknown + mission with a partly set area must throw");
+    }
+    {
+        Config b = c;
+        b.boundary = "bogus";
+        CHECK(config_throws(b), "boundary bogus must throw");
+    }
+}
+
+// T7: edge_margin
+static void test_inf_edge_margin() {
+    for (std::string bnd : {"unknown", "clip"}) {
+        Config c;
+        c.n = 13;
+        c.r = 3;
+        c.boundary = bnd;
+        c.p0 = 6 * 13 + 6;
+        c.horizon = 3;
+        c.slip = 0.0;
+        Episode ep(c, "factored", "random", 1);
+        ep.run();
+        const int expect = ep.model().edge_distance(c.p0) - c.r;
+        CHECK(!ep.log().empty() && ep.log()[0].edge_margin == expect, "%s: t=0 edge_margin %d, expected %d", bnd.c_str(),
+              ep.log().empty() ? -999 : ep.log()[0].edge_margin, expect);
+    }
+    Config c;
+    c.n = 13;
+    c.r = 3;
+    c.boundary = "unknown";
+    c.p0 = 6 * 13 + 6;
+    c.horizon = 30;
+    int negative = 0;
+    for (uint64_t seed = 1; seed <= 6; ++seed) {
+        Episode ep(c, "factored", "random", seed);
+        ep.run();
+        CHECK(!ep.log().empty() && ep.log()[0].edge_margin == ep.model().edge_distance(c.p0) - c.r,
+              "seed %d: t=0 edge_margin", (int)seed);
+        for (const auto& s : ep.log()) {
+            CHECK(s.edge_margin <= ep.model().edge_distance(s.true_pos) - c.r,
+                  "seed %d t=%d: edge_margin %d exceeds edge_distance(true_pos) - r = %d", (int)seed, s.t, s.edge_margin,
+                  ep.model().edge_distance(s.true_pos) - c.r);
+            negative += s.edge_margin < 0;
+        }
+    }
+    CHECK(negative > 0, "edge_margin never went negative on the small window");
+}
+
+// T8: large-r smoke + determinism
+static void test_inf_large_r() {
+    Config c = inf_mission(41, 30, 6);
+    Episode a(c, "rbpf", "dest", 9), b(c, "rbpf", "dest", 9);
+    a.run();
+    b.run();
+    CHECK(!a.log().empty(), "r=6 run produced no log");
+    CHECK(a.log().size() == b.log().size(), "r=6 repeat runs differ in length");
+    const size_t len = std::min(a.log().size(), b.log().size());
+    for (size_t t = 0; t < len; ++t)
+        if (a.log()[t].action != b.log()[t].action || a.log()[t].true_pos != b.log()[t].true_pos) {
+            CHECK(false, "r=6 repeat runs diverge at step %d", (int)t);
+            break;
+        }
+}
+
+static void test_infinite_grid() {
+    std::printf("infinite grid (boundary=unknown)\n");
+    guarded("T1 mask / large r", test_inf_mask);
+    guarded("T2 sensor model", test_inf_sensor);
+    guarded("T3 hashed world", test_inf_world);
+    guarded("T4 window invariance", test_inf_window_invariance);
+    guarded("T5 home offset", test_inf_home_offset);
+    guarded("T6 validation", test_inf_validation);
+    guarded("T7 edge_margin", test_inf_edge_margin);
+    guarded("T8 large r smoke", test_inf_large_r);
+}
+
 int main() {
     test_model();
     test_known_position_agreement();
@@ -617,6 +1036,7 @@ int main() {
     test_value_net_v2();
     test_cc_mcts();
     test_mission();
+    test_infinite_grid();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;
