@@ -369,7 +369,7 @@ Obs FactoredBelief::sample_observation(int a, Rng& rng) const {
         const int l = rng.categorical(&cells_[fe.cell * m.L], m.L);
         o.y[fe.off] = (int8_t)rng.categorical(m.rho_row(fe.off, l), m.L);
     }
-    for (int off : m.outside(p2, o.sensor)) o.y[off] = (int8_t)rng.categorical(m.rho_row(off, 0), m.L);
+    for (int off : m.outside(p2, o.sensor)) o.y[off] = (int8_t)rng.categorical(m.outside_obs_dist(off), m.L);
     return o;
 }
 

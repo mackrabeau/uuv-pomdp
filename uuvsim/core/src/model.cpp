@@ -57,7 +57,14 @@ void Config::validate() const {
     if (rh_depth < 1 || rh_samples < 1) throw std::invalid_argument("rh_depth, rh_samples must be >= 1");
     if (mcts_sims < 1 || mcts_depth < 1 || rollout_depth < 0) throw std::invalid_argument("mcts_sims, mcts_depth must be >= 1, rollout_depth >= 0");
     if (threads < 1) throw std::invalid_argument("threads must be >= 1");
-    if (boundary != "clip" && boundary != "water") throw std::invalid_argument("boundary must be clip or water");
+    if (boundary != "clip" && boundary != "water" && boundary != "unknown")
+        throw std::invalid_argument("boundary must be clip, water or unknown");
+    if (boundary == "unknown") {
+        if (world_mines >= 0 || world_objects >= 0)
+            throw std::invalid_argument("world count mode depends on the window size; use world_q under boundary=unknown");
+        if (mission && (area_r0 < 0 || area_r1 < 0 || area_c0 < 0 || area_c1 < 0))
+            throw std::invalid_argument("boundary=unknown with a mission needs area_r0/area_r1/area_c0/area_c1 set explicitly (the default channel depends on n)");
+    }
     if (eval != "none" && eval != "net") throw std::invalid_argument("eval must be none or net");
     if (eval == "net" && value_net.empty()) throw std::invalid_argument("eval=net needs value_net");
     if (lambda_move < 0) throw std::invalid_argument("lambda_move must be >= 0");
@@ -70,14 +77,19 @@ void Config::validate() const {
         throw std::invalid_argument("abs_region, abs_sims, abs_scenarios, abs_depth, abs_macro_len >= 1; abs_regions_k, abs_ucb_c >= 0");
     if (mission) {
         if (home_size < 1 || home_size >= n) throw std::invalid_argument("home_size must be in [1, n)");
-        if (p0 / n >= home_size || p0 % n >= home_size) throw std::invalid_argument("p0 must lie in the home square");
+        if (home_r0 < 0 || home_c0 < 0 || home_r0 + home_size > n || home_c0 + home_size > n)
+            throw std::invalid_argument("home square out of the grid");
+        if (p0 / n < home_r0 || p0 / n >= home_r0 + home_size || p0 % n < home_c0 || p0 % n >= home_c0 + home_size)
+            throw std::invalid_argument("p0 must lie in the home square");
         if (clear_target <= 0 || clear_target >= 1) throw std::invalid_argument("clear_target must be in (0,1)");
         if (declare_p <= 0 || declare_p > 1) throw std::invalid_argument("declare_p must be in (0,1]");
         const int r0 = area_r0 >= 0 ? area_r0 : n / 2 - 2, r1 = area_r1 >= 0 ? area_r1 : n / 2 + 1;
         const int c0 = area_c0 >= 0 ? area_c0 : 0, c1 = area_c1 >= 0 ? area_c1 : n - 1;
         if (r0 < 0 || r1 >= n || c0 < 0 || c1 >= n || r0 > r1 || c0 > c1)
             throw std::invalid_argument("clearance area out of the grid");
-        if (r0 < home_size && c0 < home_size) throw std::invalid_argument("clearance area overlaps the home square");
+        const int h_r1 = home_r0 + home_size - 1, h_c1 = home_c0 + home_size - 1;
+        if (r0 <= h_r1 && r1 >= home_r0 && c0 <= h_c1 && c1 >= home_c0)
+            throw std::invalid_argument("clearance area overlaps the home square");
     }
 }
 
@@ -98,7 +110,9 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
         ar0_ = r0, ar1_ = r1, ac0_ = c0, ac1_ = c1;
         for (int k = 0; k < num_cells; ++k) {
             const int i = k / n, j = k % n;
-            if (i < cfg_.home_size && j < cfg_.home_size) home_[k] = 1, home_list_.push_back(k);
+            if (i >= cfg_.home_r0 && i < cfg_.home_r0 + cfg_.home_size && j >= cfg_.home_c0 &&
+                j < cfg_.home_c0 + cfg_.home_size)
+                home_[k] = 1, home_list_.push_back(k);
             if (i >= r0 && i <= r1 && j >= c0 && j <= c1) area_[k] = 1, area_list_.push_back(k);
         }
     }
@@ -150,11 +164,24 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
         }
     }
 
+    // "unknown": reading distribution of an untracked (outside) cell under the
+    // agent's prior, sum_l q(l) rho(. | l), one length-L row per sonar offset,
+    // appended after the obs_len x L x L confusion block (see outside_obs_dist)
+    if (cfg_.boundary == "unknown") {
+        rho_.resize(obs_len * L * L + sonar_len * L, 0.0);
+        for (int o = 0; o < sonar_len; ++o)
+            for (int y = 0; y < L; ++y) {
+                double s = 0;
+                for (int l = 0; l < L; ++l) s += prior_[l] * rho(o, l, y);
+                rho_[obs_len * L * L + o * L + y] = s;
+            }
+    }
+
     // footprints Delta(p)
     foot_.resize(num_cells);
     outside_.resize(num_cells);
     mask_.assign(num_cells, ObsMask{});
-    const bool water = cfg_.boundary == "water";
+    const bool water = cfg_.boundary == "water" || cfg_.boundary == "unknown";  // every sonar offset reads
     foot_id_.resize(num_cells);
     mask_id_.assign(num_cells, ObsMask{});
     for (int k = 0; k < num_cells; ++k) {
@@ -238,11 +265,57 @@ std::vector<int8_t> Model::sample_map(Rng& rng) const {
     return m;
 }
 
-// STUB (infinite-grid contract): agent A replaces these
-const double* Model::outside_obs_dist(int off) const { return rho_row(off, 0); }
-int Model::world_label(uint64_t, int, int) const { return 0; }
+const double* Model::outside_obs_dist(int off) const {
+    if (unknown_boundary()) return &rho_[obs_len * L * L + off * L];
+    return rho_row(off, 0);
+}
+
+namespace {
+// uniform in [0, 1) from a hash (top 53 bits)
+double hash_uniform(uint64_t h) { return double(h >> 11) * (1.0 / 9007199254740992.0); }
+// inverse CDF of the unnormalised weights w[0..n) at u in [0, 1) (same rule
+// as Rng::categorical: zero weights are never returned)
+int inverse_cdf(const double* w, int n, double u) {
+    double total = 0.0;
+    for (int i = 0; i < n; ++i) total += w[i];
+    u *= total;
+    int last = 0;
+    for (int i = 0; i < n; ++i) {
+        if (w[i] <= 0.0) continue;
+        last = i;
+        u -= w[i];
+        if (u < 0.0) return i;
+    }
+    return last;
+}
+}  // namespace
+
+int Model::world_label(uint64_t ws, int i, int j) const {
+    const Config& c = cfg_;
+    if (c.mission && i >= c.home_r0 && i < c.home_r0 + c.home_size && j >= c.home_c0 && j < c.home_c0 + c.home_size)
+        return 0;  // the home square is mine- and object-free
+    const int pi = c.p0 / n, pj = c.p0 % n;
+    const int64_t di = int64_t(i) - pi, dj = int64_t(j) - pj;
+    const uint64_t h = hash_seed(hash_seed(ws, (uint64_t)di), (uint64_t)dj);
+    const std::vector<double>& w = c.world_q.empty() ? prior_ : c.world_q;
+    int l = inverse_cdf(w.data(), L, hash_uniform(h));
+    if (c.safe_launch && L > 1 && di == 0 && dj == 0 && l == 1) {
+        // launch cell: redraw from w restricted to non-mine labels (second hash)
+        std::vector<double> nw = w;
+        nw[1] = 0.0;
+        l = inverse_cdf(nw.data(), L, hash_uniform(hash_seed(h, 0x5afe1a0c5afe1a0cULL)));
+    }
+    return l;
+}
 
 std::vector<int8_t> Model::sample_world(Rng& rng, uint64_t* world_seed) const {
+    if (unknown_boundary()) {
+        const uint64_t ws = rng.next();
+        if (world_seed) *world_seed = ws;
+        std::vector<int8_t> m(num_cells);
+        for (int k = 0; k < num_cells; ++k) m[k] = (int8_t)world_label(ws, row(k), col(k));
+        return m;
+    }
     if (world_seed) *world_seed = 0;
     const Config& c = cfg_;
     const bool safe = c.safe_launch && L > 1;
@@ -293,19 +366,27 @@ double Model::outside_likelihood(int pos, const Obs& y) const {
     double lik = 1.0;
     for (int o : outside(pos, y.sensor)) {
         const int rv = y.y[o];
-        if (rv >= 0) lik *= rho(o, 0, rv);
+        if (rv >= 0) lik *= outside_obs_dist(o)[rv];
     }
     return lik;
 }
 
-Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor, uint64_t) const {
+Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor, uint64_t world_seed) const {
     Obs o;
     o.y.assign(obs_len, -1);
     o.sensor = sensor;
     o.mask = mask(pos, sensor);
     for (const auto& fe : footprint(pos, sensor))
         o.y[fe.off] = (int8_t)rng.categorical(rho_row(fe.off, map[fe.cell]), L);
-    for (int off : outside(pos, sensor)) o.y[off] = (int8_t)rng.categorical(rho_row(off, 0), L);
+    if (unknown_boundary()) {  // outside cells read the hashed Z^2 world
+        const int i = row(pos), j = col(pos);
+        for (int off : outside(pos, sensor)) {
+            const int l = world_label(world_seed, i + offsets_[off].di, j + offsets_[off].dj);
+            o.y[off] = (int8_t)rng.categorical(rho_row(off, l), L);
+        }
+    } else {
+        for (int off : outside(pos, sensor)) o.y[off] = (int8_t)rng.categorical(rho_row(off, 0), L);
+    }
     if (cfg_.known_position) o.pos_hint = pos;
     return o;
 }
