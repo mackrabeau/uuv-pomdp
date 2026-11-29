@@ -175,16 +175,9 @@ one-line caption (no side panel), and `--screenshot out.png --auto_steps T`
 saves step T (or the last step, if the episode ends earlier) and exits.
 `--scale 2` (the default) exports at 2x the logical size, so `--width 1200`
 gives 2400x1408. Other options: `--view mixture|pmine|pobject|entropy`,
-`--truth 1`, `--caption 0`, `--font file.ttf`. The mission figures in
-`private/paper/latex/figures/viewer_mission_*.png` (private repo) come from:
+`--truth 1`, `--caption 0`, `--font file.ttf`.
 
-```
-uuv_viz --figure 1 --policy dest --mission 1 --lambda_move 0.5 --r 3 --slip 0.1
-  --stay_no_slip 1 --info shannon --shield_delta 0.02 --objects_block 0
-  --q 0.9,0.05,0.05 --screenshot viewer_mission_t90.png --auto_steps 90
-```
-
-The paper's two example runs use the `hunt` setup with a 6 x 16 clearance area
+The paper's two example runs (images in `docs/`) use the `hunt` setup with a 6 x 16 clearance area
 (rows 12-17, columns 2-17, 0-indexed), 4 mines inside it (`world_mines_in_area`)
 and 10 objects anywhere except home. They were picked from seeds 1-16 (15 of 16
 succeed); only the seed differs:
@@ -281,8 +274,18 @@ bit-identical across MSVC, clang and gcc.
 
 ## Snapshots
 
-Viewer (dest, clearance mission, n=20, t=90) | policy comparison (sparse setup, 16 seeds, 2026-11-27) | filter error vs exact (n=4)
----|---|---
-![](docs/viewer.png) | ![](docs/policy_comparison_n20.png) | ![](docs/filter_error_n4.png)
+Two example missions, selected from seeds 1-16 (15 of 16 succeed); true map on
+the left of each image, belief on the right.
+
+| good run (seed 9) | bad run (seed 8) |
+|---|---|
+| ![Good run at t=30](docs/viewer_example_good_t30.png) | ![Bad run at t=30](docs/viewer_example_bad_t30.png) |
+| ![Good run at t=102, mission complete](docs/viewer_example_good_t102.png) | ![Bad run at t=200](docs/viewer_example_bad_t200.png) |
+
+Validation on small grids:
+
+| filter error vs exact (n=4) | quantized exact VI vs random (n=2) |
+|---|---|
+| ![Filter error](docs/filter_error_n4.png) | ![Exact VI](docs/exact_vi_n2_water.png) |
 
 Every figure in `docs/` and the command that regenerates it: [docs/README.md](docs/README.md).

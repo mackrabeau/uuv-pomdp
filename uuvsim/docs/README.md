@@ -1,26 +1,28 @@
 # uuvsim/docs: figures
 
-The repo's only docs folder. It holds the figures that `uuvsim/README.md` and
-`private/paper/paper.md` link to. The paper, its own figures and the research
-notes are in a separate private repo, cloned as `private/` (git-ignored).
+The repo's only docs folder. It holds the paper's viewer images and plots of
+its two small-grid validation tables. Commands run from the repo root.
 
-All figures were regenerated on 2026-11-27 from the current code (commands
-below, run from the repo root; raw outputs in `results/docs_refresh/`).
+## Example missions
 
-| figure | shows | paper.md | command |
-|---|---|---|---|
-| `viewer.png` | `uuv_viz` interactive view: `dest`, clearance mission, n=20, t=90 | — | `uuv_viz --policy dest --mission 1 --lambda_move 0.5 --r 3 --slip 0.1 --stay_no_slip 1 --info shannon --shield_delta 0.02 --objects_block 0 --q 0.9,0.05,0.05 --screenshot uuvsim/docs/viewer.png --auto_steps 90` |
-| `policy_comparison_n20.png` | six policies over time, sparse setup (q = 0.9/0.05/0.05, r=3, shield 0.02, no mission), 16 paired seeds | §5 registry | `python uuvsim/scripts/policy_comparison.py --set q=0.9,0.05,0.05 stay_no_slip=true shield_delta=0.02 --out results/docs_refresh/policy_comparison` |
-| `filter_error_n4.png` | factored filter and RBPF (K = 10 to 1000) vs the exact belief, n=4, L=2 | §2 filters, §5b | `python uuvsim/scripts/compare_filters.py --out results/docs_refresh/filters` |
-| `exact_vi_n2_water.png` | online planners vs quantized exact VI (N = 1..3), n=2, L=2 | §5a | `python uuvsim/scripts/compare_exact_vi.py --out results/docs_refresh/exact_vi` |
-| `safety_uniform.png` | strike-cost sweep, uniform prior, rh / mcts, r=3, no shield | §5c | `python uuvsim/scripts/safety_tradeoff.py --policies rh mcts --tag _uniform --out results/docs_refresh/safety` |
-| `safety_sparse.png` | strike-cost sweep, sparse prior, greedy / rh, r=3, no shield | §5c | `python uuvsim/scripts/safety_tradeoff.py --policies greedy rh --q 0.9 0.05 0.05 --tag _sparse --out results/docs_refresh/safety` |
+Two runs of `dest` on a 20x20 grid: 4 mines inside a 6x16 clearance area and 10
+objects anywhere except home. They were **selected** from seeds 1-16 as
+examples; they are not averages. 15 of the 16 missions succeeded (T = 600).
 
-The two safety plots can be redrawn without rerunning:
-`python uuvsim/scripts/safety_tradeoff.py --replot results/docs_refresh/safety/safety_n20_<uniform|sparse>.json`.
+| figure | run |
+|---|---|
+| `viewer_example_good_t30.png`, `viewer_example_good_t102.png` | good run, seed 9: complete at t = 102 |
+| `viewer_example_bad_t30.png`, `viewer_example_bad_t200.png` | bad run, seed 8: the position estimate is wrong and the mission fails |
 
-Notes for reading the policy comparison: `dest` is built for the clearance
-mission, and here it runs without one, so it is not at its best (see
-paper.md §5q / §5x for the mission results). `mcts` stalls with the default
-800 simulations (about 30 moves in 200 steps, with or without the shield;
-paper.md §5k).
+The `uuv_viz` command is in [the main README](../README.md) (Viewer section).
+Only `--seed`, `--auto_steps` and the output name change.
+
+## Validation on small grids
+
+| figure | shows | command |
+|---|---|---|
+| `filter_error_n4.png` | factored filter and RBPF (K = 10 to 1000) vs the exact belief; n=4, L=2, 50 episodes of 40 steps | `python uuvsim/scripts/compare_filters.py --episodes 50 --steps 40 --out results/docs/filters` |
+| `exact_vi_n2_water.png` | quantized exact VI (N = 1 to 3) vs random; n=2, L=2, 400 paired episodes | `python uuvsim/scripts/compare_exact_vi.py --episodes 400 --policies random --out results/docs/exact_vi` |
+
+`exact_vi_n2_water.png` was redrawn from the saved 400-episode run, keeping only
+these four policies. The command above reruns it, which is slow.
