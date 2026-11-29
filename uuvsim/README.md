@@ -223,6 +223,16 @@ environment noise, filter, policy), so different policies with the same seed
 face the same map and noise. The RNG is implemented in-house, so results are
 bit-identical across MSVC, clang and gcc.
 
+## Current experiments
+
+Work in progress, with no results or negative results so far:
+
+* **Infinite grid** (`scripts/z2_runs.py`): the grid as a window on an
+  unbounded world (`boundary="unknown"`). Doesn't work yet, no results.
+* **GPU value net** (`scripts/train_value_gpu.py`): a CNN trained on the GPU
+  to estimate the cost-to-go at the planners' search leaves. Negative result:
+  not better than `rh` at depth 2 without it.
+
 ## Snapshots
 
 Two example missions, selected from seeds 1-16 (15 of 16 succeed); true map on
