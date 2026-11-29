@@ -1,14 +1,10 @@
-# private repo (paper, notes, saved results), cloned here as private/
+# private notes 
 /private/
 
-# local-only files; never commit them here
+# local-only files
 /CLAUDE.md
 /CLAUDE.local.md
-/MISTAKES.md
 /.claude
-/paper/
-/research_notes/
-/plans
 
 # script output and caches
 results/
