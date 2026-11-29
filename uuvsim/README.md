@@ -199,26 +199,6 @@ as label 0 through ρ. Use it for toy-grid experiments (`compare_exact_vi.py`
 uses it by default; `compare_filters.py --boundary water --n 3`). The legacy
 Python model has the same option (`POMDPConfig(open_water=True)`).
 
-## Infinite grid (boundary=unknown)
-
-`boundary="unknown"` makes the n x n grid a window on Z^2: offsets outside it
-read prior (unknown) cells, and the true world is a translation-invariant hash
-of (world seed, offset from the launch cell), so the world does not depend on
-the window size. `uuvsim.setups.make_z2(horizon, ...)` builds the clearance
-mission for it: n = 2(horizon + r) + 1 (nothing can reach within r of the edge,
-so the window is exact Z^2), launch cell at the centre, clearance area given as
-offsets from the launch cell, uniform agent prior, sparse true world
-(`mine_density`, `object_density`). With `max_n` the window is smaller; then
-check `edge_margin >= 0` in the log (the run script warns). The log also has
-`area_hamming` and `area_accuracy` (map error inside the clearance area only).
-
-    python uuvsim/scripts/z2_runs.py --smoke --out /tmp/z2_smoke
-    python uuvsim/scripts/z2_runs.py --horizon 400 --seeds 16 --policies dest,lawnmower
-
-The script prints the RBPF map memory estimate (particles x n^2 x L x 8 bytes,
-twice for resampling) and refuses above `--mem_limit_gb` unless `--force`.
-Heavy runs (horizon 400: n = 809) belong on the Windows desktop.
-
 ## Python planners on arbitrary beliefs
 
 ```python
