@@ -49,7 +49,7 @@ a quantized belief-MDP offline. Both grow exponentially in n. Here:
   the planners add V(π), an estimate of the optimal cost-to-go:
   * `net`: a learned two-head CNN trained by `scripts/train_value_gpu.py`
     (Monte Carlo warm start, then n-step TD, 8-fold square-symmetry
-    augmentation). Negative result so far: not better than rh depth 2.
+    augmentation). Future work, doesn't work yet: not better than rh depth 2.
     It is fully convolutional with a sum over cells, so one weights file
     serves every grid size.
 * Receding horizon searches actions that are identical at a wall only once.
@@ -101,35 +101,7 @@ python uuvsim/scripts/paper_figures.py --quick    # smoke test, ~5 min
 python uuvsim/scripts/paper_figures.py --only f4 f5
 ```
 
-### Value net on the GPU (two heads + CC-POMCP)
-
-Windows, from a *Developer PowerShell* (Python 3.12, VS 2022 Build Tools):
-
-```powershell
-git clone -b claude/gpu-value-learning https://github.com/mackrabeau/uuv-pomdp.git
-cd uuv-pomdp
-py -3.12 -m venv .venv; .venv\Scripts\activate
-pip install ./uuvsim wandb
-pip install torch --index-url https://download.pytorch.org/whl/cu124   # CUDA build for the GTX 1660
-python -c "import torch; print(torch.cuda.is_available())"             # must print True
-wandb login
-python uuvsim/scripts/train_value_gpu.py --preset 2h --wandb           # ~1.6 h training + test
-python uuvsim/scripts/train_value_gpu.py --preset overnight --wandb --out models/overnight
-python uuvsim/scripts/value_diagnostics.py models/gpu/value_best.bin --sizes 20 40
-```
-
-- Presets: `2h` (16 channels), `overnight` (24 channels, about 9.5 h),
-  `weekend` (32 channels, about 44 h).
-- `--resume` continues from `<out>/ckpt.pt` (the replay buffer restarts).
-- Data generation (C++, all CPU threads) is the bottleneck. The GPU only
-  trains.
-- wandb logs every iteration: losses, corr vs realised returns, gate
-  results. Checkpoint artifacts are uploaded sparsely (`--artifact-every`)
-  plus the final net.
-- `--setup sparse|sparse-block|uniform` plus `--set KEY=VALUE`.
-- Use the net in a planner: `--set eval=net value_net=models/gpu/value_best.bin`,
-  and add `mcts_cc=true cc_budget=0.5` for CC-POMCP (needs the two-head
-  net).
+### Python module
 
 ```python
 import uuvsim
@@ -150,7 +122,6 @@ run per policy grouped as one experiment. `--set key=value` overrides any
 ```
 uuv_viz [--policy dest|mcts|rh|greedy|lawnmower|random] [--filter rbpf|factored]
   [--seed 1] [--speed 8] [--n 30 --slip 0.2 --q 0.95,0.025,0.025 ...]
-        [--value_net models/value_best.bin --rh_depth 1]   # learned evaluator
 ```
 
 `--q` sets the per-cell prior as `empty,mine,object`. For example,
