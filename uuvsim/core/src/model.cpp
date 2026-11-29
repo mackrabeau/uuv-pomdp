@@ -50,6 +50,8 @@ void Config::validate() const {
         }
         if (std::abs(s - 1.0) > 1e-9) throw std::invalid_argument("world_q must sum to 1");
     }
+    if (world_mines_in_area && (!mission || world_mines < 0))
+        throw std::invalid_argument("world_mines_in_area needs mission and world_mines >= 0");
     if (world_mines + std::max(0, world_objects) >= n * n || world_objects >= n * n)
         throw std::invalid_argument("world_mines + world_objects must leave free cells");
     if ((world_mines > 0 && L < 2) || (world_objects > 0 && L < 3))
@@ -90,6 +92,8 @@ void Config::validate() const {
         const int h_r1 = home_r0 + home_size - 1, h_c1 = home_c0 + home_size - 1;
         if (r0 <= h_r1 && r1 >= home_r0 && c0 <= h_c1 && c1 >= home_c0)
             throw std::invalid_argument("clearance area overlaps the home square");
+        if (world_mines_in_area && world_mines > (r1 - r0 + 1) * (c1 - c0 + 1))
+            throw std::invalid_argument("world_mines_in_area: more mines than area cells");
     }
 }
 
@@ -334,7 +338,18 @@ std::vector<int8_t> Model::sample_world(Rng& rng, uint64_t* world_seed) const {
                 free.pop_back();
             }
         };
-        place(std::max(0, c.world_mines), 1);
+        if (c.world_mines_in_area) {
+            // mines from the area cells only (never the launch cell: it is in
+            // the home square); objects from every cell that is left
+            const std::vector<int> all = free;
+            free = area_cells();
+            place(c.world_mines, 1);
+            free.clear();
+            for (int k : all)
+                if (m[k] == 0) free.push_back(k);
+        } else {
+            place(std::max(0, c.world_mines), 1);
+        }
         if (safe && std::max(0, c.world_objects) > 0 && !in_home(c.p0)) free.push_back(c.p0);  // objects may sit at launch
         place(std::max(0, c.world_objects), 2);
         return m;

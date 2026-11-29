@@ -184,6 +184,25 @@ uuv_viz --figure 1 --policy dest --mission 1 --lambda_move 0.5 --r 3 --slip 0.1
   --q 0.9,0.05,0.05 --screenshot viewer_mission_t90.png --auto_steps 90
 ```
 
+The paper's two example runs use the `hunt` setup with a 6 x 16 clearance area
+(rows 12-17, columns 2-17, 0-indexed), 4 mines inside it (`world_mines_in_area`)
+and 10 objects anywhere except home. They were picked from seeds 1-16 (15 of 16
+succeed); only the seed differs:
+
+- good run, seed 9: `viewer_example_good_t30.png`, `viewer_example_good_t102.png`
+  (`--auto_steps 30` / `102`; the mission completes at t = 102)
+- bad run, seed 8: `viewer_example_bad_t30.png`, `viewer_example_bad_t200.png`
+  (`--auto_steps 30` / `200`; the mission fails at T = 600)
+
+```
+uuv_viz --figure 1 --filter rbpf --policy dest --seed 9 --n 20 --horizon 600 --mission 1
+  --inspect 1 --lambda_move 0.5 --r 3 --slip 0.1 --stay_no_slip 1
+  --info shannon --shield_delta 0.02 --objects_block 0 --q 0.9,0.05,0.05
+  --world_mines 4 --world_objects 10 --world_mines_in_area 1
+  --area_r0 12 --area_r1 17 --area_c0 2 --area_c1 17
+  --screenshot viewer_example_good_t30.png --auto_steps 30
+```
+
 ## Safety
 
 Besides the paper's proximity cost (λ within d_min), a **strike cost**

@@ -663,6 +663,53 @@ static Config inf_mission(int n, int T, int r = 3) {
 }
 
 // T1: 256-bit mask / large r
+static void test_mines_in_area() {
+    std::printf("world_mines_in_area\n");
+    Config c;
+    c.n = 20;
+    c.r = 3;
+    c.mission = true;
+    c.q = {0.9, 0.05, 0.05};
+    c.world_mines = 4;
+    c.world_objects = 10;
+    c.world_mines_in_area = true;
+    c.area_r0 = 12, c.area_r1 = 17, c.area_c0 = 2, c.area_c1 = 17;
+    Model m(c);
+    CHECK((int)m.area_cells().size() == 96, "area must have 6 x 16 cells, got %d", (int)m.area_cells().size());
+    int outside_objects = 0;
+    for (uint64_t s = 0; s < 200; ++s) {
+        Rng rng(s);
+        const auto w = m.sample_world(rng);
+        int mines = 0, objects = 0, bad = 0;
+        for (int k = 0; k < m.num_cells; ++k) {
+            mines += w[k] == 1;
+            objects += w[k] == 2;
+            bad += (w[k] == 1 && !m.in_area(k)) || (w[k] != 0 && m.in_home(k));
+            outside_objects += w[k] == 2 && !m.in_area(k);
+        }
+        CHECK(mines == 4 && objects == 10 && bad == 0, "seed %d: %d mines, %d objects, %d misplaced", (int)s, mines,
+              objects, bad);
+    }
+    CHECK(outside_objects > 0, "objects must not be confined to the area");
+    const auto throws = [](const Config& x) {
+        try {
+            x.validate();
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    Config b = c;
+    b.mission = false;
+    CHECK(throws(b), "needs a mission");
+    b = c;
+    b.world_mines = -1;
+    CHECK(throws(b), "needs world_mines");
+    b = c;
+    b.world_mines = 97;
+    CHECK(throws(b), "more mines than area cells");
+}
+
 static void test_inf_mask() {
     for (int r = 5; r <= 8; ++r) {
         Config c;
@@ -1038,6 +1085,7 @@ int main() {
     test_value_net_v2();
     test_cc_mcts();
     test_mission();
+    test_mines_in_area();
     test_infinite_grid();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);

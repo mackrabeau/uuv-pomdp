@@ -475,7 +475,7 @@ void legend_true(const Snapshot& s, float x, float y, float fs) {
     x = legend_item(x, y, fs, kTintM, kSensor, "sensor footprint");
     if (s.mission) {
         x = legend_item(x, y, fs, kOutlineM, kHome, "home");
-        legend_item(x, y, fs, kDashM, kArea, "channel");
+        legend_item(x, y, fs, kDashM, kArea, "clearance area");
     }
 }
 

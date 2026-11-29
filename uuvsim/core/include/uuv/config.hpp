@@ -86,6 +86,7 @@ struct Config {
     std::vector<double> world_q;
     int world_mines = -1;
     int world_objects = -1;
+    bool world_mines_in_area = false;  // count mode + mission: mines only inside the clearance area (objects anywhere)
 
     // ==== stage cost (paper eq. 21) ====
     double d_min = 1.0;
