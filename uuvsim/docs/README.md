@@ -1,8 +1,8 @@
 # uuvsim/docs: figures
 
 The repo's only docs folder. It holds the figures that `uuvsim/README.md` and
-`paper/paper.md` link to. Research write-ups live in `research_notes/`
-(git-ignored); the paper's own figures are in `paper/latex/figures/`.
+`private/paper/paper.md` link to. The paper, its own figures and the research
+notes are in a separate private repo, cloned as `private/` (git-ignored).
 
 All figures were regenerated on 2026-11-27 from the current code (commands
 below, run from the repo root; raw outputs in `results/docs_refresh/`).

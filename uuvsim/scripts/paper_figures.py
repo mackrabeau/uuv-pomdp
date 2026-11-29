@@ -209,7 +209,7 @@ def f2(args, out, md):
     if args.quick:
         cmd += ["--N", "1", "--horizon", "20"]
     print("  " + " ".join(cmd[1:]), flush=True)
-    subprocess.run(cmd, check=True, cwd=os.path.dirname(os.path.dirname(HERE)))  # legacy modules at repo root
+    subprocess.run(cmd, check=True, cwd=os.path.dirname(os.path.dirname(HERE)))  # repo root
     md.append("## f2. Online planners vs quantized exact VI (toy grid)\n\nSee `f2_exact_vi/` "
               "(figure + JSON from compare_exact_vi.py).\n")
 
@@ -475,7 +475,7 @@ def main():
     ap.add_argument("--f9-policy", default="dest", help="planner for the f9 cost ablation (dest, rh, mcts)")
     args = ap.parse_args()
     args.episodes = args.episodes or (4 if args.quick else 64)
-    args.out = os.path.abspath(args.out)  # f2 runs from the repo root (legacy modules)
+    args.out = os.path.abspath(args.out)  # f2 runs from the repo root
     os.makedirs(args.out, exist_ok=True)
     md = ["# Paper figures and tables (track 1)\n",
           f"Generated {time.strftime('%Y-%m-%d %H:%M')} — {args.episodes} paired seeds per variant"

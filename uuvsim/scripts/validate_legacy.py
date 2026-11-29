@@ -12,7 +12,7 @@ import sys
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "reference"))  # legacy Python modules
 
 import uuvsim  # noqa: E402
 from config import POMDPConfig  # noqa: E402  (legacy)

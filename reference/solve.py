@@ -3,7 +3,7 @@
 Single entry point:
     solver = build_and_solve(config)   # ExactVI or PerseusPBVI via config.use_pbvi
 
-Paper experiment phases live under tests/:
+Paper experiment phases live under tests/ (run from reference/):
     python -m tests.solver_validation
     python -m tests.policy_comparison
     python -m tests.noise_sensitivity
@@ -34,7 +34,7 @@ ACTION_NAMES = {
 }
 
 LABEL_CHARS = {0: ".", 1: "M", 2: "O"}
-RESULTS_DIR = "results"
+RESULTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")  # <repo root>/results
 
 
 # ============================================================

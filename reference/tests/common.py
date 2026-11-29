@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-# allow `python -m tests.*` from repo root
+# allow `python -m tests.*` from reference/
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
@@ -24,7 +24,7 @@ from config import POMDPConfig
 import solve
 
 WANDB_PROJECT = "uuv-pomdp"
-RESULTS_DIR = os.path.join(_ROOT, "results")
+RESULTS_DIR = os.path.join(os.path.dirname(_ROOT), "results")  # <repo root>/results
 
 # optimal (solved) + myopic stage-cost greedy + random walk
 POLICIES = ("optimal", "greedy", "random")

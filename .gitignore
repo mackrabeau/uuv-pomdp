@@ -1,41 +1,29 @@
-# plans folder
+# private repo (paper, notes, saved results), cloned here as private/
+/private/
+
+# local-only files; never commit them here
+/CLAUDE.md
+/CLAUDE.local.md
+/MISTAKES.md
+/.claude
+/paper/
+/research_notes/
 /plans
 
-/legacy
+# script output and caches
+results/
+artifacts/
+wandb/
+/models/
+__pycache__/
 
-/results
-
-/artifacts
-
+# environments and editors
 /.venv
-
-/__pycache__
-tests/__pycache__
-
-/wandb
+.vscode/
+.DS_Store
 
 # uuvsim build outputs
 /uuvsim/build*/
-/uuvsim/results/
 /uuvsim/python/uuvsim/_core*.so
 /uuvsim/python/uuvsim/_core*.pyd
 *.egg-info/
-
-# wandb download cache (legacy runs); its paths contain ":" which Windows cannot check out
-/artifacts/
-__pycache__/
-.vscode/
-
-# value-net checkpoints (negative result, paper.md §5j); kept locally
-/models/
-CLAUDE.md
-CLAUDE.local.md
-MISTAKES.md
-
-/research_notes/
-README.md
-/.claude
-
-# LaTeX build artifacts
-/paper/latex/main.*
-!/paper/latex/main.tex

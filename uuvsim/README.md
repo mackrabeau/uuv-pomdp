@@ -8,7 +8,7 @@ scale past the legacy Python solver (n ≈ 3) to n = 20 and beyond.
 | `core/` | model, belief filters, planners, episode runner (C++17, no dependencies) |
 | `viewer/` | `uuv_viz`, a live raylib viewer: true world vs. the UUV's belief |
 | `python/` | pybind11 module `uuvsim` + plotting helpers |
-| `scripts/` | experiments: policy comparison, filter error, legacy validation |
+| `scripts/` | experiments: policy comparison, filter error, legacy validation (uses the Python solver in `../reference/`) |
 | `tests/` | `uuv_tests` (correctness), `uuv_bench` (timing / quick comparisons) |
 
 Inside `core/src/`: `model.cpp` (grid, motion, sensors, mission area),
@@ -176,7 +176,7 @@ saves step T (or the last step, if the episode ends earlier) and exits.
 `--scale 2` (the default) exports at 2x the logical size, so `--width 1200`
 gives 2400x1408. Other options: `--view mixture|pmine|pobject|entropy`,
 `--truth 1`, `--caption 0`, `--font file.ttf`. The mission figures in
-`paper/latex/figures/viewer_mission_*.png` come from:
+`private/paper/latex/figures/viewer_mission_*.png` (private repo) come from:
 
 ```
 uuv_viz --figure 1 --policy dest --mission 1 --lambda_move 0.5 --r 3 --slip 0.1
