@@ -1,7 +1,6 @@
 """Why does dest barely clear on Z^2? Prior / boundary / frontier check (16 seeds).
 
-Smoke runs on the infinite grid (research_notes/infinite_grid.md, 2026-11-28):
-dest clearance ~0.001 vs lawnmower ~0.99. Candidate causes, one condition each:
+Candidate causes, one condition each:
 
     uniform        agent prior q uniform, boundary unknown (the Z^2 default)
     matched        agent prior q = world_q (sparse), boundary unknown

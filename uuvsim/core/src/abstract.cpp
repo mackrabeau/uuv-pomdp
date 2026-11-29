@@ -1,4 +1,4 @@
-// Abstract (macro-action) planner ("abstract", research_notes/abstract_planner.md).
+// Abstract (macro-action) planner ("abstract").
 // Plans over macro-actions instead of primitive moves, with no hand-coded
 // sweep or default policy:
 //   Go(j)       follow the safe path to region j's best sensing point (the

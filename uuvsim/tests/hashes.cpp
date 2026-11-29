@@ -1,4 +1,4 @@
-// Behaviour-preservation check (CLAUDE.md practice, large_maps.md Step 0).
+// Behaviour-preservation check.
 // Prints one FNV-1a hash per (setup, filter, policy): over every step's
 // action and true position, plus the bits of the final belief marginals.
 //   ./uuv_hashes > now.txt && diff baseline.txt now.txt

@@ -1,4 +1,4 @@
-"""Abstract (macro-action) planner vs dest (research_notes/abstract_planner.md).
+"""Abstract (macro-action) planner vs dest.
 
 Paired on the paper seed block, hunt setup, both worlds. Variants: dest
 (default), abstract (default), and either ablations (--set ablation: no
@@ -58,9 +58,8 @@ DEST = [("dest", "dest", {}),
         ("dest, rollout default = stay", "dest", {"dest_base": 1}),
         ("dest, rollout default = random move", "dest", {"dest_base": 2}),
         ("dest, single moves only", "dest", {"dest_area_targets": 0, "dest_frontier_targets": 0, "dest_sweep": False})]
-# final comparison; H_pos threshold 0.3 nats: between the mean H_pos of
-# successful (0.19) and failed (0.43) dest missions, prior world
-# (research_notes/abstract_planner.md); fixed before the run, not tuned
+# final comparison; H_pos threshold 0.3 nats: chosen from earlier dest runs
+# and fixed before this comparison
 FINAL = [("dest", "dest", {}),
          ("abstract", "abstract", {}),
          ("abstract + inspect cluster", "abstract", {"abs_inspect_cluster": True}),

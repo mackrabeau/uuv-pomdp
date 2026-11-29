@@ -2,8 +2,7 @@
 
 Same physical problem, smaller cells: every old cell becomes k x k cells.
 k = 1 is the paper's setup (f5 "dest (no inspect)": mission, T=600, seeds from
-700000). Walls stay (boundary "clip"). Plan and caveats:
-research_notes/grid_refinement.md.
+700000). Walls stay (boundary "clip").
 
   scaled with k     n, r, area, home square, d_min, horizon, dest_horizon  (x k)
                     p0 = centre of the old launch cell

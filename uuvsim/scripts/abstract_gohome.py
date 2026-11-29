@@ -1,7 +1,6 @@
-"""When does the abstract planner choose GoHome? (paper.md §5w, tab:abstract)
+"""When does the abstract planner choose GoHome?
 
-GoHome wins ~32 % of planning steps in the prior world vs ~9 % in the sparse
-world. This splits GoHome choices by whether the area was already cleared
+This splits GoHome choices by whether the area was already cleared
 (belief P_clear >= target) when the choice was made, and by whether the UUV
 was already home (parked) or travelling there. Failed missions run to T and
 park, so shares are also given over a fixed early window (first 200 steps).

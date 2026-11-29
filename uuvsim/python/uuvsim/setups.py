@@ -2,14 +2,14 @@
 
     sparse        (default, agreed for value learning) iid prior q=(0.9,.05,.05),
                   objects passable, stay without slip, Shannon info, r=3, shield 0.02
-                  (shield above slip/8 = 0.0125, paper.md §5k; r=3 from §5l)
+                  (shield above slip/8 = 0.0125)
     sparse-block  same, objects block motion
     uniform       uniform prior q=1/3 (paper's convergence theorems), same otherwise
     mission       sparse + clearance mission: start in a 3x3 home square (known
                   clear), clear the channel (rows n/2-2..n/2+1) to 95 %, return
-                  home; effort 0.5 per move (paper.md §2g)
+                  home; effort 0.5 per move
     hunt          mission + "inspect" action: identification sensor, radius 1,
-                  99 % accurate (paper.md §2h)
+                  99 % accurate
 
 Not in SETUPS (geometry depends on its arguments): make_z2(horizon, ...) builds
 the infinite-grid setup (boundary="unknown", clearance mission, uniform agent

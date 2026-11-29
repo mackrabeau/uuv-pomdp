@@ -173,9 +173,9 @@ Besides the paper's proximity cost (λ within d_min), a **strike cost**
 (`strike_mine`=300, `strike_obj`=30) charges occupying a hazard cell. The
 episode starts with an **initial scan** at the launch cell (`initial_scan`),
 so the first move is not blind. Strikes (on the cell) and exposure (within
-d_min) are reported separately. See paper.md §2d / §5c for the trade-off:
-under the uniform prior no policy is safe, because slip alone lands the UUV
-on mines.
+d_min) are reported separately. `scripts/safety_tradeoff.py` sweeps the
+strike cost to show the trade-off with mapping. Under the uniform prior no
+policy is safe, because slip alone lands the UUV on mines.
 
 ### Constraints and station keeping
 
@@ -220,8 +220,9 @@ bench.
 
 Episode randomness is derived from the seed per stream (map, per-step
 environment noise, filter, policy), so different policies with the same seed
-face the same map and noise. The RNG is implemented in-house, so results are
-bit-identical across MSVC, clang and gcc.
+face the same map and noise. The RNG is implemented in-house instead of using
+the compiler-dependent `std::` distributions, but results may still differ
+slightly between compilers (floating-point maths).
 
 ## Current experiments
 

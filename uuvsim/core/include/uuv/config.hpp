@@ -13,7 +13,7 @@ enum class InfoMeasure { Shannon = 0, Rao = 1 };
 struct Config {
     // ==== environment (paper Sec. 2-3) ====
     int n = 20;                  // grid side length
-    int r = 3;                   // sensor range (default 3 since paper.md §5l; legacy/paper runs used 2)
+    int r = 3;                   // sensor range (legacy runs used 2)
     int L = 3;                   // labels: 0 empty, 1 mine, 2 object
     std::vector<double> q;       // map prior q(l); empty -> uniform 1/L
     double slip = 0.1;           // zeta: transition slip probability
@@ -31,7 +31,7 @@ struct Config {
     //   "water" open water: offsets outside the grid read label 0 through rho,
     //           so the edge no longer reveals where the UUV is
     //   "unknown" the grid is a window on the infinite grid Z^2
-    //           (research_notes/infinite_grid.md): offsets outside the window
+    //           (work in progress): offsets outside the window
     //           read untracked cells with the prior q (likelihood
     //           sum_l q(l) rho(y|l)); the true labels there come from the
     //           hashed world (Model::world_label). Exact Z^2 while nothing
@@ -49,7 +49,7 @@ struct Config {
     // UUV is not told; the initial scan reveals its own cell.
     bool safe_launch = true;
 
-    // ==== clearance mission (paper.md §2g) ====
+    // ==== clearance mission ====
     // Start in a home square (known mine-free, top-left corner, contains
     // p0), clear the area A (a rectangle, default a 4-row channel across the
     // middle) to P(no undeclared mine in A) >= clear_target, then return
@@ -62,11 +62,11 @@ struct Config {
     int area_r0 = -1, area_r1 = -1, area_c0 = -1, area_c1 = -1;  // inclusive; -1 = default channel
     double clear_target = 0.95;
     double declare_p = 0.95;
-    double lambda_clear = 100.0;    // cost -lambda_clear * (log P_clear' - log P_clear); tuned, paper.md §5q
+    double lambda_clear = 100.0;    // cost -lambda_clear * (log P_clear' - log P_clear); tuned
     double lambda_move = 0.0;     // effort: cost per move (not for "stay"); any mode
-    double mission_reward = 500.0;  // reward (negative cost) on returning home cleared; tuned, paper.md §5q
+    double mission_reward = 500.0;  // reward (negative cost) on returning home cleared; tuned
 
-    // ==== hunting: identification sensor (paper.md §2h) ====
+    // ==== hunting: identification sensor ====
     // inspect=true adds action 9 "inspect": hold position (no slip) for one
     // step and read cells within Chebyshev radius id_radius with the
     // identification sensor (correct label w.p. id_acc, errors split evenly)
@@ -96,10 +96,7 @@ struct Config {
     // strike cost: the UUV's own cell holds a mine / object (on top of the
     // proximity cost above). Paper eq. 20 generalised to a distance-dependent
     // weight: w_l(0) = lambda_l + strike_l, w_l(d) = lambda_l for 0 < d <= d_min
-    // Defaults from scripts/safety_tradeoff.py: 300 drives strikes to ~0.25
-    // per 200-step episode under a sparse prior while still mapping; under
-    // the uniform prior no value gets strikes near 0 (slip into the 1/3-mine
-    // neighbourhood), see paper.md.
+    // Defaults chosen with scripts/safety_tradeoff.py (strikes vs mapping).
     double strike_mine = 300.0;
     double strike_obj = 30.0;
 
@@ -166,7 +163,7 @@ struct Config {
     // dest_samples rollouts over the same dest_horizon-step window: follow
     // the candidate's safe path (or its move), then the default behaviour
     // (clear the area; go home once cleared; else explore). Replans each step.
-    int dest_horizon = 50;  // tuned, paper.md §5q
+    int dest_horizon = 50;  // tuned
     int dest_samples = 4;
     int dest_area_targets = 5;
     int dest_frontier_targets = 2;

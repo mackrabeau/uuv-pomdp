@@ -1,4 +1,4 @@
-"""Before-building tests for the abstract planner (research_notes/abstract_planner.md).
+"""Before-building tests for the abstract planner.
 
 1. Which dest candidate wins each step (single move / home / area target /
    sweep / frontier), from the per-step `choice` log.

@@ -1,4 +1,4 @@
-// Destination planner ("dest", paper.md P13). Candidate options:
+// Destination planner ("dest"). Candidate options:
 //   * every single action,
 //   * in a mission: go home, the nearest area cells still to clear (spread
 //     >= r apart), and the area's sweep lanes from the current lane on,

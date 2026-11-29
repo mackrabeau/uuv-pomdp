@@ -404,8 +404,8 @@ static void test_lawnmower_coverage() {
 
     // with the shield on it must route around mines, not park in front of
     // them. Slip off: with slip, delta=0.01 < slip/8 forbids every cell next
-    // to a known mine and the UUV waits to re-localise after each move
-    // (paper.md §5k), which is the model, not a routing failure.
+    // to a known mine and the UUV waits to re-localise after each move,
+    // which is the model, not a routing failure.
     Config d;
     d.n = 20;
     d.horizon = 200;
