@@ -134,8 +134,7 @@ def test_episode_bindings():
         ep = uuvsim.Episode(cfg, "rbpf", "dest", 3)
         if scored:
             for t in range(5, 31, 5):
-                while not ep.done and ep.t < t:
-                    ep.step()
+                ep.run_until(t)
                 assert ep.done or ep.t == t
                 a, b = ep.sample_maps(20, seed=1), ep.sample_maps(20, seed=1)
                 assert a.shape == (20, 20, 20) and (a == b).all()

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <iterator>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -11,6 +12,7 @@
 #include "uuv/episode.hpp"
 #include "uuv/evaluator.hpp"
 #include "uuv/policy.hpp"
+#include "uuv/snapshot.hpp"
 
 using namespace uuv;
 
@@ -1101,6 +1103,61 @@ static void test_inf_large_r() {
         }
 }
 
+// live view: snapshots round-trip, damaged files are rejected, and writing
+// them does not change the run
+static void test_snapshot() {
+    std::printf("snapshots (live view)\n");
+    Config c;
+    c.n = 12;
+    c.horizon = 15;
+    c.q = {0.9, 0.05, 0.05};
+    c.mission = true;
+    c.particles = 50;
+    c.dest_horizon = 10;
+    const std::string path = "uuv_test_snapshot.frame";
+    Episode plain(c, "rbpf", "dest", 4), live(c, "rbpf", "dest", 4);
+    plain.run();
+    run_until(live, 5, path, 0.0);
+    Snapshot a, b;
+    CHECK(load_snapshot(path, b) && b.t == live.t(), "snapshot at t=5");
+    run_until(live, c.horizon, path, 0.0);
+    CHECK(plain.path() == live.path(), "snapshots changed the path");
+    CHECK(plain.belief().cell_marginals() == live.belief().cell_marginals(), "snapshots changed the belief");
+    capture(live, a);
+    CHECK(load_snapshot(path, b), "final snapshot");
+    CHECK(b.done && b.t == a.t && b.n == a.n && b.seed == a.seed && b.policy == a.policy, "scalars");
+    CHECK(b.map == a.map && b.path == a.path && b.pos == a.pos && b.cells == a.cells, "maps");
+    CHECK(b.particles == a.particles && b.home == a.home && b.footprint == a.footprint, "lists");
+    CHECK(b.ham_hist == a.ham_hist && b.rec.hamming == a.rec.hamming, "metrics");
+
+    std::string buf;
+    {
+        std::ifstream f(path, std::ios::binary);
+        buf.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    auto rejected = [&](const std::string& content) {
+        {
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            f << content;
+        }
+        Snapshot s;
+        s.t = -7;
+        return !load_snapshot(path, s) && s.t == -7;
+    };
+    CHECK(rejected(""), "empty file");
+    CHECK(rejected(buf.substr(0, buf.size() / 2)), "truncated file");
+    CHECK(rejected(buf + "x"), "trailing bytes");
+    CHECK(rejected("X" + buf.substr(1)), "wrong header");
+    a.true_pos = a.n * a.n;
+    CHECK(save_snapshot(a, path) && !load_snapshot(path, b), "position outside the grid");
+    std::remove(path.c_str());
+    CHECK(!load_snapshot(path, b), "missing file");
+    // an unwritable path must not stop the run
+    Episode bad(c, "rbpf", "dest", 4);
+    run_until(bad, 3, "no_such_folder/x.frame", 0.0);
+    CHECK(bad.t() == 3, "run stopped at %d", bad.t());
+}
+
 // GOSPA tracking must not change the run
 static void test_gospa() {
     std::printf("gospa tracking\n");
@@ -1159,6 +1216,7 @@ int main() {
     test_cc_mcts();
     test_mission();
     test_mines_in_area();
+    test_snapshot();
     test_gospa();
     test_infinite_grid();
     if (failures) {

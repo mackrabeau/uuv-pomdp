@@ -7,6 +7,7 @@
 #include "uuv/episode.hpp"
 #include "uuv/evaluator.hpp"
 #include "uuv/policy.hpp"
+#include "uuv/snapshot.hpp"
 
 namespace py = pybind11;
 using namespace uuv;
@@ -354,6 +355,12 @@ PYBIND11_MODULE(_core, mod) {
         .def("step_with", &Episode::step_with, py::arg("action"), py::call_guard<py::gil_scoped_release>(),
              "take this action instead of asking the policy (replaying saved actions)")
         .def("run", &Episode::run, py::call_guard<py::gil_scoped_release>())
+        .def("run_until", [](Episode& e, int t, const std::string& frame, double interval) {
+                run_until(e, t, frame, interval);
+            }, py::arg("t"), py::arg("frame") = "", py::arg("interval") = 0.1,
+            py::call_guard<py::gil_scoped_release>(),
+            "Step until time t or the end. With `frame`, also save a snapshot there for `uuv_viz --watch`, "
+            "at most every `interval` seconds (see uuvsim.live).")
         .def("sample_maps",
              [](const Episode& e, int num, uint64_t seed) { return sample_maps(e.model(), e.belief(), num, seed); },
              py::arg("num"), py::arg("seed") = 0, "maps drawn from the (joint) belief, int8 (num, n, n)")

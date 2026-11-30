@@ -13,13 +13,18 @@
 //           [--seed 1] [--speed 8] [--<any Config field> value ...]
 //   report figure (two maps + legend, no side panel):
 //           --figure 1 [--width 1200] [--scale 2] [--caption 1]
+//   watch a running experiment (files from uuvsim.live):  --watch folder
 //   headless capture:  --screenshot out.png --auto_steps 60
 //   belief view / overlay at start: --view mixture|pmine|pobject|entropy  --truth 1
+//   map error graphs (missions): expected GOSPA, --gospa_c 2 (cut-off and padding around
+//   the area, in cells), --gospa_scale 1, --gospa_every 1 (steps, 0 = Hamming graph)
 //   font: --font path/to/font.ttf (default: Segoe UI / Arial / DejaVu Sans)
 //
 // Keys: SPACE play/pause   RIGHT step   R restart   N new map   P policy
 //       F filter   K known-position   M belief view   T truth overlay
 //       UP/DOWN speed   S screenshot   H help
+// With --watch, LEFT/RIGHT switch episode and A turns auto-follow on/off
+// (M, T, S, H still work; the keys that control the simulation do nothing).
 
 #include <algorithm>
 #include <atomic>
@@ -27,8 +32,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -36,8 +43,11 @@
 #include "raylib.h"
 #include "uuv/cli.hpp"
 #include "uuv/episode.hpp"
+#include "uuv/snapshot.hpp"
 
 namespace {
+
+using uuv::Snapshot;
 
 // ---------------------------------------------------------------- palette
 // Light, print-friendly. Mine = red, object = blue (distinguishable in
@@ -58,6 +68,7 @@ const Color kEstimate = {230, 145, 0, 255};
 const Color kHome = {40, 140, 80, 255};
 const Color kArea = {60, 66, 74, 255};
 const Color kGood = {40, 140, 80, 255};
+const Color kPad = {130, 80, 160, 255};
 
 Color lerp(Color a, Color b, float t) {
     t = std::clamp(t, 0.0f, 1.0f);
@@ -98,25 +109,6 @@ void text(const std::string& s, float x, float y, float size, Color c) {
 void text_r(const std::string& s, float xr, float y, float size, Color c) { text(s, xr - text_w(s, size), y, size, c); }
 
 // ---------------------------------------------------------------- shared state
-struct Snapshot {
-    bool valid = false, done = false, complete = false;
-    std::string error;
-    int n = 0, L = 3, t = 0, horizon = 0, true_pos = 0, last_action = -1, fallbacks = 0, particles_k = 0;
-    std::string policy, filter, eval;
-    bool known = false, mission = false;
-    int ar0 = 0, ar1 = -1, ac0 = 0, ac1 = -1;  // channel (inclusive), mission only
-    std::vector<int> home;
-    double clear_target = 0;
-    uint64_t seed = 0;
-    std::vector<int8_t> map;
-    std::vector<int> path;
-    std::vector<double> pos, cells;
-    std::vector<std::pair<int, double>> particles;
-    std::vector<int> footprint;  // cells observed at the last step
-    uuv::StepRecord rec;
-    std::vector<float> ham_hist, pos_hist, cost_hist, clear_hist;
-};
-
 struct Shared {
     std::mutex mu;
     Snapshot snap;
@@ -128,57 +120,18 @@ struct Shared {
     uuv::Config cfg;
     std::string policy = "mcts", filter = "rbpf";
     uint64_t seed = 1;
+    uuv::GospaOptions gospa{2.0, 1.0, 1, 100};  // set before the threads start
+    // --watch: show another process's episodes
+    std::string watch_dir;                     // empty = simulate here; set before the threads start
+    std::atomic<int> watch_move{0};            // LEFT / RIGHT presses
+    std::atomic<bool> follow{true};            // move on to a running episode when this one ends
+    std::string watch_name;                    // the rest is guarded by mu
+    int watch_index = 0, watch_count = 0;
+    std::filesystem::file_time_type watch_time{};
 };
 
 void publish(Shared& sh, const uuv::Episode& ep, Snapshot& s) {
-    const auto& m = ep.model();
-    s.valid = true;
-    s.error.clear();
-    s.done = ep.done();
-    s.complete = ep.complete();
-    s.n = m.n;
-    s.L = m.L;
-    s.t = ep.t();
-    s.horizon = m.cfg().horizon;
-    s.true_pos = ep.true_pos();
-    s.map = ep.true_map();
-    s.path = ep.path();
-    s.pos = ep.belief().pos_marginal();
-    s.cells = ep.belief().cell_marginals();
-    ep.belief().particles(s.particles);
-    s.fallbacks = ep.belief().fallbacks();
-    s.rec = ep.log().back();
-    s.last_action = s.rec.action;
-    s.policy = ep.policy().name();
-    s.filter = ep.belief().name();
-    s.known = m.cfg().known_position;
-    s.eval = m.cfg().eval;
-    s.particles_k = m.cfg().particles;
-    s.seed = ep.seed();
-    s.mission = m.cfg().mission;
-    s.clear_target = m.cfg().clear_target;
-    if (s.mission) {
-        s.ar0 = m.area_r0();
-        s.ar1 = m.area_r1();
-        s.ac0 = m.area_c0();
-        s.ac1 = m.area_c1();
-        s.home = m.home_cells();
-    } else {
-        s.home.clear();
-    }
-    s.footprint.clear();
-    if (ep.t() > 0)
-        for (const auto& fe : m.footprint(ep.true_pos(), m.sensor_of(s.last_action))) s.footprint.push_back(fe.cell);
-    s.ham_hist.clear();
-    s.pos_hist.clear();
-    s.cost_hist.clear();
-    s.clear_hist.clear();
-    for (const auto& r : ep.log()) {
-        s.ham_hist.push_back((float)r.hamming);
-        s.pos_hist.push_back((float)r.msee_pos);
-        s.cost_hist.push_back((float)r.disc_cost);
-        s.clear_hist.push_back((float)r.clearance);
-    }
+    uuv::capture(ep, s);
     std::lock_guard<std::mutex> lk(sh.mu);
     sh.snap = s;
 }
@@ -206,6 +159,7 @@ void worker(Shared& sh) {
         if (do_reset) {
             try {
                 ep = std::make_unique<uuv::Episode>(cfg, fil, pol, seed);
+                if (cfg.mission) ep->track_gospa(sh.gospa);
                 publish(sh, *ep, local);
             } catch (const std::exception& e) {
                 ep.reset();
@@ -231,6 +185,79 @@ void worker(Shared& sh) {
         } else {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
+    }
+}
+
+// --watch: loads the chosen episode's newest snapshot; never simulates
+void watcher(Shared& sh) {
+    namespace fs = std::filesystem;
+    using clock = std::chrono::steady_clock;
+    struct File {
+        std::string name, path;
+        fs::file_time_type time;
+    };
+    std::string current;
+    fs::file_time_type shown{};
+    bool done = false;
+    auto next_check = clock::now();
+    std::set<std::string> finished;  // a finished episode never changes again
+    while (!sh.quit) {
+        std::vector<File> files;
+        std::error_code ec;
+        for (fs::directory_iterator it(sh.watch_dir, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->path().extension() != ".frame") continue;
+            std::error_code te;
+            const auto time = fs::last_write_time(it->path(), te);
+            if (!te) files.push_back({it->path().stem().string(), it->path().string(), time});
+        }
+        std::sort(files.begin(), files.end(), [](const File& a, const File& b) { return a.name < b.name; });
+        const int count = (int)files.size();
+        int idx = -1;
+        for (int i = 0; i < count; ++i)
+            if (files[i].name == current) idx = i;
+        const int move = sh.watch_move.exchange(0);
+        if (idx >= 0 && move != 0) {
+            idx = ((idx + move) % count + count) % count;
+            sh.follow = false;
+        } else if (count > 0 && (idx < 0 || (sh.follow && done && clock::now() >= next_check))) {
+            // the most recently updated episode that is still running
+            std::vector<int> order(count);
+            for (int i = 0; i < count; ++i) order[i] = i;
+            std::sort(order.begin(), order.end(), [&](int a, int b) { return files[a].time > files[b].time; });
+            if (idx < 0) idx = order[0];
+            for (int i : order) {
+                if (finished.count(files[i].name)) continue;
+                Snapshot probe;
+                if (!uuv::load_snapshot(files[i].path, probe)) continue;
+                if (!probe.done) {
+                    idx = i;
+                    break;
+                }
+                finished.insert(files[i].name);
+            }
+            next_check = clock::now() + std::chrono::seconds(1);
+        }
+        if (idx >= 0 && (files[idx].name != current || files[idx].time != shown)) {
+            Snapshot s;
+            if (uuv::load_snapshot(files[idx].path, s)) {  // else try again on the next pass
+                if (s.done && (!done || files[idx].name != current))
+                    next_check = clock::now() + std::chrono::seconds(3);  // leave the result on screen
+                current = files[idx].name;
+                shown = files[idx].time;
+                done = s.done;
+                std::lock_guard<std::mutex> lk(sh.mu);
+                sh.snap = std::move(s);
+                sh.watch_name = current;
+                sh.watch_time = shown;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lk(sh.mu);
+            sh.watch_count = count;
+            for (int i = 0; i < count; ++i)
+                if (files[i].name == current) sh.watch_index = i + 1;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 }
 
@@ -306,23 +333,28 @@ void dashed_rect(Rectangle r, float w, float dash, Color c) {
     dashed_line({r.x, r.y + r.height}, {r.x, r.y}, w, dash, c);
 }
 
-void mission_overlay(const Snapshot& s, const GridView& g) {
+void mission_overlay(const Snapshot& s, const GridView& g, bool pad) {
     if (!s.mission) return;
     const float w = std::max(1.5f, g.cell * 0.08f);
     if (s.ar1 >= s.ar0 && s.ac1 >= s.ac0) {
         const Rectangle r = {g.x + s.ac0 * g.cell, g.y + s.ar0 * g.cell, (s.ac1 - s.ac0 + 1) * g.cell,
                              (s.ar1 - s.ar0 + 1) * g.cell};
         dashed_rect(r, w, g.cell * 0.35f, kArea);
+        if (pad && !s.gospa_hist.empty()) {  // area + c cells: what the second GOSPA graph covers
+            const uuv::CellRect& p = s.pad;
+            dashed_rect({g.x + p.c0 * g.cell, g.y + p.r0 * g.cell, (p.c1 - p.c0 + 1) * g.cell,
+                         (p.r1 - p.r0 + 1) * g.cell}, std::max(1.0f, w * 0.5f), g.cell * 0.18f, kPad);
+        }
     }
     set_outline(s.home, g, w, kHome);
 }
 
-void draw_true_map(const Snapshot& s, const GridView& g, bool trail) {
+void draw_true_map(const Snapshot& s, const GridView& g, bool trail, bool pad) {
     DrawRectangleRec({g.x, g.y, g.size(), g.size()}, kWater);
     for (int k : s.footprint) DrawRectangleRec(g.rect(k), ColorAlpha(kSensor, 0.10f));
     grid_lines(g);
     if (!s.footprint.empty()) set_outline(s.footprint, g, std::max(1.0f, g.cell * 0.05f), ColorAlpha(kSensor, 0.85f));
-    mission_overlay(s, g);
+    mission_overlay(s, g, pad);
     for (int k = 0; k < s.n * s.n; ++k) {
         if (s.map[k] == 1) draw_mine(g.center(k), g.cell);
         if (s.map[k] == 2) draw_object(g.center(k), g.cell);
@@ -374,10 +406,10 @@ Color belief_color(const double* b, int L, Mode mode) {
     }
 }
 
-void draw_belief(const Snapshot& s, const GridView& g, Mode mode, bool truth) {
+void draw_belief(const Snapshot& s, const GridView& g, Mode mode, bool truth, bool pad) {
     for (int k = 0; k < s.n * s.n; ++k) DrawRectangleRec(g.rect(k), belief_color(&s.cells[k * s.L], s.L, mode));
     grid_lines(g);
-    mission_overlay(s, g);
+    mission_overlay(s, g, pad);
     if (truth)
         for (int k = 0; k < s.n * s.n; ++k)
             if (s.map[k] != 0) {
@@ -562,6 +594,10 @@ int main(int argc, char** argv) {
             else if (k == "caption") show_caption = (v == "1" || v == "true");
             else if (k == "truth") truth = (v == "1" || v == "true");
             else if (k == "font") font_path = v;
+            else if (k == "watch") sh.watch_dir = v;
+            else if (k == "gospa_c") sh.gospa.c = std::stod(v);
+            else if (k == "gospa_scale") sh.gospa.scale = std::stod(v);
+            else if (k == "gospa_every") sh.gospa.every = std::stoi(v);
             else if (k == "view") {
                 const auto it = std::find_if(std::begin(kModeKeys), std::end(kModeKeys),
                                              [&](const char* m) { return v == m; });
@@ -596,7 +632,8 @@ int main(int argc, char** argv) {
     SetTargetFPS(60);
     load_font(font_path);
 
-    std::thread sim(worker, std::ref(sh));
+    const bool watch = !sh.watch_dir.empty();
+    std::thread sim(watch ? watcher : worker, std::ref(sh));
     if (auto_steps > 0) sh.step_requests = auto_steps;
 
     bool help = true;
@@ -615,11 +652,16 @@ int main(int argc, char** argv) {
             sh.playing = false;
             sh.step_requests = 0;
         };
-        if (IsKeyPressed(KEY_SPACE)) sh.playing = !sh.playing;
-        if (IsKeyPressed(KEY_RIGHT)) ++sh.step_requests;
-        if (IsKeyPressed(KEY_R)) request_reset(false);
-        if (IsKeyPressed(KEY_N)) request_reset(true);
-        if (IsKeyPressed(KEY_P)) {
+        if (watch) {
+            if (IsKeyPressed(KEY_RIGHT)) ++sh.watch_move;
+            if (IsKeyPressed(KEY_LEFT)) --sh.watch_move;
+            if (IsKeyPressed(KEY_A)) sh.follow = !sh.follow;
+        }
+        if (!watch && IsKeyPressed(KEY_SPACE)) sh.playing = !sh.playing;
+        if (!watch && IsKeyPressed(KEY_RIGHT)) ++sh.step_requests;
+        if (!watch && IsKeyPressed(KEY_R)) request_reset(false);
+        if (!watch && IsKeyPressed(KEY_N)) request_reset(true);
+        if (!watch && IsKeyPressed(KEY_P)) {
             {
                 std::lock_guard<std::mutex> lk(sh.mu);
                 auto it = std::find(policies.begin(), policies.end(), sh.policy);
@@ -627,14 +669,14 @@ int main(int argc, char** argv) {
             }
             request_reset(false);
         }
-        if (IsKeyPressed(KEY_F)) {
+        if (!watch && IsKeyPressed(KEY_F)) {
             {
                 std::lock_guard<std::mutex> lk(sh.mu);
                 sh.filter = sh.filter == filters[0] ? filters[1] : filters[0];
             }
             request_reset(false);
         }
-        if (IsKeyPressed(KEY_K)) {
+        if (!watch && IsKeyPressed(KEY_K)) {
             {
                 std::lock_guard<std::mutex> lk(sh.mu);
                 sh.cfg.known_position = !sh.cfg.known_position;
@@ -648,9 +690,16 @@ int main(int argc, char** argv) {
         if (IsKeyPressed(KEY_DOWN)) sh.speed = std::max(0.5f, sh.speed / 1.5f);
         if (IsKeyPressed(KEY_S)) pending_shot = std::string(GetWorkingDirectory()) + "/uuv_viz.png";
 
+        std::string watch_name;
+        double watch_age = 0;  // seconds since the shown snapshot was written
         {
             std::lock_guard<std::mutex> lk(sh.mu);
             s = sh.snap;
+            if (watch && s.valid) {
+                watch_name = sh.watch_name + fmt("  (%d/%d)", sh.watch_index, sh.watch_count);
+                watch_age = std::chrono::duration<double>(std::filesystem::file_time_type::clock::now() -
+                                                          sh.watch_time).count();
+            }
         }
         ++frames;
         const bool auto_shot = !screenshot.empty() && s.valid && (s.t >= auto_steps || s.done) && frames > 5;
@@ -678,7 +727,7 @@ int main(int argc, char** argv) {
         BeginMode2D(cam);
 
         if (!s.valid) {
-            text(s.error.empty() ? "starting..." : "error: " + s.error, 18, 18, 18, s.error.empty() ? kInk2 : kMine);
+            text(!s.error.empty() ? "error: " + s.error : watch ? "waiting for a running episode..." : "starting...", 18, 18, 18, s.error.empty() ? kInk2 : kMine);
         } else if (figure) {
             const GridView gt{fpad, fpad + ftitle, fgrid / s.n, s.n};
             const GridView gb{fpad * 2 + fgrid, fpad + ftitle, fgrid / s.n, s.n};
@@ -686,8 +735,8 @@ int main(int argc, char** argv) {
             text("True world", gt.x, fpad + 2, fs, kInk);
             text(std::string("Belief  ") , gb.x, fpad + 2, fs, kInk);
             text(std::string("(") + kModeNames[mode] + ")", gb.x + text_w("Belief  ", fs), fpad + 4, ls, kInk3);
-            draw_true_map(s, gt, true);
-            draw_belief(s, gb, mode, truth);
+            draw_true_map(s, gt, true, false);
+            draw_belief(s, gb, mode, truth, false);
             const float ly = gt.y + fgrid + 10;
             legend_true(s, gt.x, ly, ls);
             legend_belief(s, mode, truth, gb.x, ly, ls, fgrid);
@@ -704,8 +753,8 @@ int main(int argc, char** argv) {
             text("True world", gt.x, head + 2, 16, kInk);
             text("Belief", gb.x, head + 2, 16, kInk);
             text_r(kModeNames[mode], gb.x + gridw, head + 4, 13, kInk3);
-            draw_true_map(s, gt, true);
-            draw_belief(s, gb, mode, truth);
+            draw_true_map(s, gt, true, true);
+            draw_belief(s, gb, mode, truth, true);
             const float ly = gt.y + gridw + 12;
             legend_true(s, gt.x, ly, 13);
             legend_belief(s, mode, truth, gb.x, ly, 13, gridw);
@@ -716,14 +765,16 @@ int main(int argc, char** argv) {
             float y = py + 18;
             const float x = px + 20, w = side - 40;
             text(fmt("t = %d / %d", s.t, s.horizon), x, y, 22, kInk);
-            const char* state = s.complete ? "mission complete" : s.done ? "done" : (sh.playing ? "running" : "paused");
-            text_r(state, x + w, y + 6, 14, (sh.playing || s.complete) ? kGood : kInk3);
+            const char* state = s.complete ? "mission complete" : s.done ? "done" : watch ? "live"
+                                : sh.playing ? "running" : "paused";
+            text_r(state, x + w, y + 6, 14, (sh.playing || s.complete || (watch && !s.done)) ? kGood : kInk3);
             y += 36;
             auto kv = [&](const std::string& k, const std::string& v, float fs = 14) {
                 text(k, x, y, fs, kInk2);
                 text_r(v, x + w, y, fs, kInk);
                 y += fs + 7;
             };
+            if (watch) kv("episode", watch_name);
             kv("policy", s.policy + (s.eval == "none" || s.eval.empty() ? "" : " + " + s.eval));
             kv("filter", s.filter == "rbpf" ? fmt("RBPF (K = %d)", s.particles_k) : s.filter);
             kv("grid / seed", fmt("n = %d  /  %llu", s.n, (unsigned long long)s.seed));
@@ -739,15 +790,35 @@ int main(int argc, char** argv) {
             kv("near  mine / object", fmt("%d / %d", s.rec.mine_exposure, s.rec.obj_exposure));
             kv("P(mine) of last move", fmt("%.4f", s.rec.p_strike));
             kv("plan time", fmt("%.1f ms", s.rec.plan_ms));
-            kv("speed", fmt("%.1f steps/s", sh.speed.load()));
+            if (watch) {
+                kv("last update", fmt("%.0f s ago", std::max(0.0, watch_age)));
+                kv("auto-follow", sh.follow ? "on" : "off");
+            } else {
+                kv("speed", fmt("%.1f steps/s", sh.speed.load()));
+            }
             y += 6;
             DrawLineEx({x, y}, {x + w, y}, 1, kGridLine);
             y += 12;
 
             const float sh_h = 52, sh_gap = 66;
-            sparkline(s.ham_hist, x, y, w, sh_h, {46, 104, 170, 255}, "map error  E[d_H(M, M*)]",
-                      fmt("%.1f", s.rec.hamming), 13);
-            y += sh_gap;
+            if (!s.gospa_hist.empty()) {
+                std::vector<float> all, area;
+                for (const auto& p : s.gospa_hist) all.push_back((float)p.all), area.push_back((float)p.area);
+                sparkline(all, x, y, w, sh_h, {46, 104, 170, 255}, "GOSPA, full map", fmt("%.2f", all.back()), 13);
+                y += sh_gap;
+                if (s.mission) {
+                    const std::string label = s.gospa.scale == 1.0
+                                                  ? fmt("GOSPA, area + %g cells", s.gospa.c)
+                                                  : fmt("GOSPA, area + %g cells (old: %g)", s.gospa.c,
+                                                        s.gospa.c / s.gospa.scale);
+                    sparkline(area, x, y, w, sh_h, kPad, label, fmt("%.2f", area.back()), 13);
+                    y += sh_gap;
+                }
+            } else {
+                sparkline(s.ham_hist, x, y, w, sh_h, {46, 104, 170, 255}, "map error  E[d_H(M, M*)]",
+                          fmt("%.1f", s.rec.hamming), 13);
+                y += sh_gap;
+            }
             sparkline(s.pos_hist, x, y, w, sh_h, kInk, "position error  E||p - p*||", fmt("%.3f", s.rec.msee_pos), 13);
             y += sh_gap;
             if (s.mission) {
@@ -760,16 +831,19 @@ int main(int argc, char** argv) {
             y += sh_gap + 10;
 
             if (help) {
-                const char* keys[][2] = {{"Space", "play / pause"},   {"Right", "single step"},
+                const std::vector<std::pair<const char*, const char*>> sim_keys = {{"Space", "play / pause"},   {"Right", "single step"},
                                          {"R", "restart episode"},    {"N", "new map (seed + 1)"},
                                          {"P", "cycle policy"},       {"F", "RBPF / factored"},
                                          {"K", "known position"},     {"M", "belief view"},
                                          {"T", "truth overlay"},      {"Up / Down", "speed"},
                                          {"S", "screenshot"},         {"H", "hide help"}};
-                for (const auto& kd : keys) {
+                const std::vector<std::pair<const char*, const char*>> watch_keys = {
+                    {"Left / Right", "switch episode"}, {"A", "auto-follow on / off"}, {"M", "belief view"},
+                    {"T", "truth overlay"}, {"S", "screenshot"}, {"H", "hide help"}};
+                for (const auto& kd : watch ? watch_keys : sim_keys) {
                     if (y > H - 26) break;
-                    text(kd[0], x, y, 12.5f, kInk2);
-                    text(kd[1], x + 80, y, 12.5f, kInk3);
+                    text(kd.first, x, y, 12.5f, kInk2);
+                    text(kd.second, x + 80, y, 12.5f, kInk3);
                     y += 17;
                 }
             }

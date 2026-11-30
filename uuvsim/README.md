@@ -101,6 +101,13 @@ python uuvsim/scripts/paper_figures.py --quick    # smoke test, ~5 min
 python uuvsim/scripts/paper_figures.py --only f4 f5
 ```
 
+The `mission` and `hunt` setups now have a new default layout: the clearance
+area is the bottom half of the grid, `r` cells in from all sides, with 4 mines
+in it and 8 objects outside home (`apply_mission_defaults` in
+`python/uuvsim/setups.py`). `paper_figures.py` uses these setups, so its mission
+figures no longer match earlier runs by default. Explicit settings still
+override the layout.
+
 ### Python module
 
 ```python
@@ -141,7 +148,37 @@ grid on average. Omitting `--q` keeps the default uniform prior.
 Any `Config` field can be passed as `--field value`, for example `--info rao`
 or `--known_position 1`.
 
-Report figures: `--figure 1` draws only the two maps, the legends and a
+In missions, the map error graphs show the expected GOSPA error of the map (lower
+is better), for the whole map and for the clearance area plus `--gospa_c` cells
+(default 2, outlined in purple). `--gospa_c` is also the GOSPA cut-off, in cells.
+`--gospa_every N` updates the graphs every N steps; 0 shows the expected Hamming
+error instead. The viewer also shows the Hamming error when there are too many
+mines or objects for GOSPA (more than 100 of either, true or expected), and
+outside missions. GOSPA is only used for evaluation, not by any planner. See
+`python/uuvsim/metrics.py` for the definition.
+
+### Live view and replay
+
+```bash
+python uuvsim/scripts/refine_runs.py --live                  # watch the episodes as they run
+python uuvsim/scripts/refine_replay.py results/refine/<tag>  # replay a saved run without planning
+```
+
+`--live` needs `uuv_viz` built in `uuvsim/build`. It opens the viewer on the
+running episodes, and closing the viewer doesn't stop the run. To reopen it, use
+the `uuv_viz --watch <folder>` command that the script prints. LEFT / RIGHT
+switch episode, and A turns auto-follow on or off. M, T, S and H still work, but
+the keys that control the simulation don't. To add this to another script, see
+`python/uuvsim/live.py`. Build the viewer and the Python module from the same
+code, or the viewer may not be able to read the episodes.
+
+`refine_runs.py` saves every episode's actions. `refine_replay.py` repeats them
+and checks the results against `episodes.csv`, ignoring timings. An exact match
+needs the same code, settings and seeds, and may need the same compiler.
+
+### Report figures
+
+`--figure 1` draws only the two maps, the legends and a
 one-line caption (no side panel), and `--screenshot out.png --auto_steps T`
 saves step T (or the last step, if the episode ends earlier) and exits.
 `--scale 2` (the default) exports at 2x the logical size, so `--width 1200`

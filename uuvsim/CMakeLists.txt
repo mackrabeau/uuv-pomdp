@@ -30,6 +30,7 @@ add_library(uuvcore STATIC
   core/src/destination.cpp
   core/src/abstract.cpp
   core/src/episode.cpp
+  core/src/snapshot.cpp
   core/src/gospa.cpp
   core/src/evaluator.cpp)
 target_include_directories(uuvcore PUBLIC core/include)

@@ -34,12 +34,16 @@ unpaired. r <= 9 (256-bit observation mask), so k <= 3.
     python uuvsim/scripts/refine_runs.py --smoke    # laptop: code check only
     python uuvsim/scripts/refine_runs.py            # desktop: k=1,2,3, 16 seeds
     python uuvsim/scripts/refine_runs.py --set particles=1000   # particle check
+    python uuvsim/scripts/refine_runs.py --live     # watch it run
 
 Map quality: GOSPA (uuvsim.metrics, evaluation only) after LOC_WINDOW old-cell
 steps (a fixed time, so run length does not matter) and at the end, for the
 whole map, the clearance area A, and A plus c cells of padding. The cut-off c grows with the grid: c old
 cells = c x k fine cells. Distances and scores are in old cells. Main score:
 expected GOSPA of mines + objects in A at the end, with the first --gospa_c.
+
+Live view: --live opens uuv_viz on the running episodes (--no-live: off).
+LIVE_DEFAULT below sets what happens without either flag.
 
 Output: results/refine/<tag>/episodes.csv, gospa.csv and actions.csv (each
 episode is saved as soon as it finishes), run.json (settings), SUMMARY.md.
@@ -61,10 +65,12 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 import uuvsim
+from uuvsim.live import LiveView
 from uuvsim.metrics import map_scores, pad_mask
 from uuvsim.setups import make_config
 from uuvsim.stats import Z95, mean_ci
 
+LIVE_DEFAULT = False  # True: open the live viewer unless --no-live is given
 BASE_N = 20
 DECLARE_P = 0.95  # reported mines (the Config default of declare_p)
 LOC_WINDOW = 60  # old-cell steps: localisation error is averaged over a fixed window
@@ -118,13 +124,14 @@ def gospa_row(ep, k, pol, seed, when, scope, samples, cutoffs):
                          declare_p=DECLARE_P)}
 
 
-def run_episode(cfg, k, pol, seed, cutoffs, num_samples):
+def run_episode(cfg, k, pol, seed, cutoffs, num_samples, live):
     """One episode: its rows for each CSV, {file name: rows}."""
     ep = uuvsim.Episode(cfg, "rbpf", pol, seed)
+    if live.dir:  # for the viewer's graphs: once per old-cell step, same c as the main score
+        ep.track_gospa(c=cutoffs[0] * k, scale=k, every=k)
     scores = []
     for when, t in ((f"t{LOC_WINDOW}", LOC_WINDOW * k), ("end", cfg.horizon)):
-        while not ep.done and ep.t < t:  # an episode that ended earlier is scored at its end
-            ep.step()
+        ep.run_until(t, frame=live.frame(f"k{k}_{pol}_{seed}"))  # an episode that ended earlier is scored at its end
         samples = ep.sample_maps(num_samples, seed=seed)
         scores += [gospa_row(ep, k, pol, seed, when, s, samples, cutoffs) for s in ("all", "area", "area_pad")]
     log = ep.log()
@@ -295,6 +302,8 @@ def main():
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", dest="overrides",
                     help="Config override for every k (not for the scaled fields)")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--live", action=argparse.BooleanOptionalAction, default=LIVE_DEFAULT,
+                    help="show the running episodes in uuv_viz")
     ap.add_argument("--smoke", action="store_true", help="2 seeds, 10 old-cell steps: checks the code, not the idea")
     args = ap.parse_args()
     if args.smoke:
@@ -322,6 +331,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     seeds = list(range(args.seed0, args.seed0 + args.seeds))
 
+    live = LiveView(args.live, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build"))
     with open(os.path.join(out, "run.json"), "w", encoding="utf-8") as fh:  # for refine_replay.py
         json.dump(vars(args), fh, indent=1)
     results = Results(out, ks, policies)
@@ -334,7 +344,7 @@ def main():
         for k in ks:
             for pol in policies:
                 t0 = time.time()
-                jobs = [pool.submit(job, cfgs[k], k, pol, s, cutoffs, args.gospa_samples) for s in seeds]
+                jobs = [pool.submit(job, cfgs[k], k, pol, s, cutoffs, args.gospa_samples, live) for s in seeds]
                 for j in jobs:
                     j.result()  # each job has already saved its episode; this only raises its errors
                 print(f"k={k} {pol}: {len(seeds)} episodes in {time.time() - t0:.1f} s", flush=True)
