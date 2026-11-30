@@ -351,6 +351,8 @@ PYBIND11_MODULE(_core, mod) {
         .def(py::init<const Config&, const std::string&, const std::string&, uint64_t>(), py::arg("config"),
              py::arg("filter") = "rbpf", py::arg("policy") = "mcts", py::arg("seed") = 0)
         .def("step", &Episode::step, py::call_guard<py::gil_scoped_release>())
+        .def("step_with", &Episode::step_with, py::arg("action"), py::call_guard<py::gil_scoped_release>(),
+             "take this action instead of asking the policy (replaying saved actions)")
         .def("run", &Episode::run, py::call_guard<py::gil_scoped_release>())
         .def("sample_maps",
              [](const Episode& e, int num, uint64_t seed) { return sample_maps(e.model(), e.belief(), num, seed); },

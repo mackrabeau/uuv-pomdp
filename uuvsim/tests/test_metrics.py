@@ -104,6 +104,18 @@ def test_cpp_matches_python():
             assert np.isclose(value, s[f"map_c{c / scale:g}"])
 
 
+def test_replay_saved_actions():
+    """step_with rebuilds a run without planning (same code, config and seed)."""
+    cfg = make_config("mission", [], n=20, horizon=25)
+    ep = uuvsim.Episode(cfg, "rbpf", "dest", 4)
+    ep.run()
+    again = uuvsim.Episode(cfg, "rbpf", "lawnmower", 4)
+    for a in ep.log()["action"][1:]:
+        again.step_with(int(a))
+    assert again.t == ep.t and (again.sample_maps(50, seed=3) == ep.sample_maps(50, seed=3)).all()
+    assert (again.cell_marginals() == ep.cell_marginals()).all()
+
+
 def test_pad_mask():
     mask = np.zeros((20, 20), bool)
     mask[13:17, 3:17] = True

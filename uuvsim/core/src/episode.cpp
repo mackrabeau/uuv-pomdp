@@ -47,12 +47,18 @@ Episode::Episode(const Config& cfg, const std::string& filter, const std::string
 
 void Episode::step() {
     if (done()) return;
-    const Config& c = model_.cfg();
-
-    auto t0 = std::chrono::steady_clock::now();
+    const auto t0 = std::chrono::steady_clock::now();
     const int a = policy_->act(*belief_, policy_rng_);
-    const double plan_ms = ms_since(t0);
+    advance(a, ms_since(t0));
+}
 
+void Episode::step_with(int a) {
+    if (a < 0 || a >= model_.active_actions()) throw std::invalid_argument("action out of range");
+    if (!done()) advance(a, 0.0);
+}
+
+void Episode::advance(int a, double plan_ms) {
+    const Config& c = model_.cfg();
     const double c_safe = safety_cost_joint(model_, *belief_, a);
     p_strike_ = strike_prob(model_, *belief_, a);
 
@@ -63,7 +69,7 @@ void Episode::step() {
     if (!collided_) pos_ = attempt;
     last_obs_ = model_.sample_observation(map_, pos_, env, model_.sensor_of(a), world_seed_);
 
-    t0 = std::chrono::steady_clock::now();
+    const auto t0 = std::chrono::steady_clock::now();
     belief_->update(a, last_obs_, filter_rng_);
     const double filter_ms = ms_since(t0);
 

@@ -41,14 +41,16 @@ whole map, the clearance area A, and A plus c cells of padding. The cut-off c gr
 cells = c x k fine cells. Distances and scores are in old cells. Main score:
 expected GOSPA of mines + objects in A at the end, with the first --gospa_c.
 
-Output: results/refine/<tag>/episodes.csv and gospa.csv (each episode is saved
-as soon as it finishes), SUMMARY.md.
+Output: results/refine/<tag>/episodes.csv, gospa.csv and actions.csv (each
+episode is saved as soon as it finishes), run.json (settings), SUMMARY.md.
+refine_replay.py rebuilds the episodes from the saved actions without planning.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import shlex
 import sys
@@ -125,7 +127,9 @@ def run_episode(cfg, k, pol, seed, cutoffs, num_samples):
             ep.step()
         samples = ep.sample_maps(num_samples, seed=seed)
         scores += [gospa_row(ep, k, pol, seed, when, s, samples, cutoffs) for s in ("all", "area", "area_pad")]
-    return {"episodes": [episode_row(k, pol, seed, ep.log())], "gospa": scores}
+    log = ep.log()
+    actions = {"k": k, "policy": pol, "seed": seed, "actions": " ".join(str(int(a)) for a in log["action"][1:])}
+    return {"episodes": [episode_row(k, pol, seed, log)], "gospa": scores, "actions": [actions]}
 
 
 def save_csv(path, rows):
@@ -318,6 +322,8 @@ def main():
     os.makedirs(out, exist_ok=True)
     seeds = list(range(args.seed0, args.seed0 + args.seeds))
 
+    with open(os.path.join(out, "run.json"), "w", encoding="utf-8") as fh:  # for refine_replay.py
+        json.dump(vars(args), fh, indent=1)
     results = Results(out, ks, policies)
 
     def job(*job_args):
@@ -337,7 +343,7 @@ def main():
     lines = summary(r["episodes"], r["gospa"], ks, policies, cfgs, args, cutoffs)
     with open(os.path.join(out, "SUMMARY.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
-    print(f"wrote {out}/: episodes.csv, gospa.csv and SUMMARY.md")
+    print(f"wrote {out}/: episodes.csv, gospa.csv, actions.csv and SUMMARY.md")
 
 
 if __name__ == "__main__":

@@ -69,6 +69,7 @@ public:
     Episode& operator=(const Episode&) = delete;
 
     void step();
+    void step_with(int a);  // take action a instead of asking the policy (replaying saved actions)
     void run();  // until horizon
     bool done() const { return complete_ || t_ >= model_.cfg().horizon; }
     bool complete() const { return complete_; }
@@ -90,6 +91,7 @@ public:
     uint64_t seed() const { return seed_; }
 
 private:
+    void advance(int a, double plan_ms);
     void record(int action, double c_safe, double c_exp, double c_clear, double c_term, double plan_ms,
                 double filter_ms);
 
