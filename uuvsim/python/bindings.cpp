@@ -93,6 +93,20 @@ py::array_t<float> features_of(const Model& m, const Belief& b) {
     return a;
 }
 
+// `num` maps drawn from the belief, int8 (num, n, n). Uses its own generator,
+// so it never touches the filter or planner random streams.
+py::array_t<int8_t> sample_maps(const Model& m, const Belief& b, int num, uint64_t seed) {
+    if (num < 1) throw std::invalid_argument("num must be >= 1");
+    py::array_t<int8_t> a({num, m.n, m.n});
+    Rng rng(seed);
+    std::vector<int8_t> map;
+    for (int i = 0; i < num; ++i) {
+        b.sample_map(rng, map);
+        std::copy(map.begin(), map.end(), a.mutable_data() + (size_t)i * m.num_cells);
+    }
+    return a;
+}
+
 // Belief bound together with the Model it points into (keeps it alive)
 struct PyBelief {
     std::shared_ptr<Model> model;
@@ -296,6 +310,9 @@ PYBIND11_MODULE(_core, mod) {
         .def("pos_marginal", [](const PyBelief& pb) { return grid(pb.b->pos_marginal(), pb.model->n); })
         .def("cell_marginals",
              [](const PyBelief& pb) { return grid(pb.b->cell_marginals(), pb.model->n, pb.model->L); })
+        .def("sample_maps",
+             [](const PyBelief& pb, int num, uint64_t seed) { return sample_maps(*pb.model, *pb.b, num, seed); },
+             py::arg("num"), py::arg("seed") = 0, "maps drawn from the (joint) belief, int8 (num, n, n)")
         .def_property_readonly("fallbacks", [](const PyBelief& pb) { return pb.b->fallbacks(); })
         .def_property_readonly("name", [](const PyBelief& pb) { return std::string(pb.b->name()); })
         .def("strike_prob", [](const PyBelief& pb, int a) { return strike_prob(*pb.model, *pb.b, a); },
@@ -335,6 +352,21 @@ PYBIND11_MODULE(_core, mod) {
              py::arg("filter") = "rbpf", py::arg("policy") = "mcts", py::arg("seed") = 0)
         .def("step", &Episode::step, py::call_guard<py::gil_scoped_release>())
         .def("run", &Episode::run, py::call_guard<py::gil_scoped_release>())
+        .def("sample_maps",
+             [](const Episode& e, int num, uint64_t seed) { return sample_maps(e.model(), e.belief(), num, seed); },
+             py::arg("num"), py::arg("seed") = 0, "maps drawn from the (joint) belief, int8 (num, n, n)")
+        .def("track_gospa", [](Episode& e, double c, double scale, int every, int samples) {
+                GospaOptions o;
+                o.c = c, o.scale = scale, o.every = every, o.samples = samples;
+                return e.track_gospa(o);
+            }, py::arg("c"), py::arg("scale") = 1.0, py::arg("every") = 1, py::arg("samples") = 100,
+            "Score the map every `every` steps (c in grid cells, scores divided by scale). "
+            "False = off, too many expected mines or objects.")
+        .def("gospa_scores", [](const Episode& e) {
+                std::vector<std::tuple<int, double, double>> v;
+                for (const auto& s : e.gospa_scores()) v.emplace_back(s.t, s.all, s.area);
+                return v;
+            }, "list of (t, whole map, area + c cells)")
         .def_property_readonly("area_mask", [](const Episode& e) {
                 py::array_t<bool> a({e.model().n, e.model().n});
                 for (int k = 0; k < e.model().num_cells; ++k) a.mutable_data()[k] = e.model().in_area(k);
@@ -427,6 +459,10 @@ PYBIND11_MODULE(_core, mod) {
         py::arg("config"), py::arg("cells"), py::arg("target"),
         "Safe path planner cost-to-go to `target` from every cell (inf = unreachable).");
     mod.def("policy_kinds", &policy_kinds);
+    mod.def("_gospa", [](const std::vector<Point>& x, const std::vector<Point>& y, double c) {
+        const Gospa g = gospa(x, y, c);
+        return py::make_tuple(g.total, g.loc, g.missed, g.extra);
+    }, "C++ GOSPA, for the parity test with uuvsim.metrics");
     mod.attr("FEATURE_CHANNELS") = kFeatureChannels;
     mod.def(
         "net_forward",

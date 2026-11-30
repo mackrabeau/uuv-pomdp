@@ -179,6 +179,50 @@ static void test_rbpf_vs_exact() {
     CHECK(worst_pf < 0.08, "rbpf too far from exact: %g", worst_pf);
 }
 
+// sample_map draws from the belief: cell frequencies match the marginals for
+// every filter, pairs match the exact joint, and sampling changes nothing.
+static void test_sample_map() {
+    std::printf("sample_map\n");
+    const Config c = tiny(false);
+    const Model m(c);
+    const int nc = m.num_cells, N = 20000;
+    for (const char* kind : {"exact", "factored", "rbpf"}) {
+        Rng env(5), frng(6), srng(7);
+        const auto truth = m.sample_map(env);
+        auto b = make_belief(kind, m, c.p0);
+        int pos = c.p0;
+        for (int t = 0; t < 6; ++t) {
+            const int a = env.below(9);
+            pos = m.sample_next(pos, a, env);
+            b->update(a, m.sample_observation(truth, pos, env), frng);
+        }
+        const auto before = b->cell_marginals();
+        std::vector<double> freq(nc * m.L, 0.0), pair(nc * nc, 0.0);
+        std::vector<int8_t> s;
+        for (int i = 0; i < N; ++i) {
+            b->sample_map(srng, s);
+            for (int k = 0; k < nc; ++k) {
+                freq[k * m.L + s[k]] += 1.0 / N;
+                for (int j = 0; j < nc; ++j) pair[k * nc + j] += (s[k] == 1 && s[j] == 1) ? 1.0 / N : 0.0;
+            }
+        }
+        CHECK(max_abs_diff(freq, before) < 0.02, "%s: frequencies off by %.4f", kind, max_abs_diff(freq, before));
+        CHECK(max_abs_diff(before, b->cell_marginals()) == 0.0, "%s: sampling changed the belief", kind);
+        if (auto e = dynamic_cast<const ExactBelief*>(b.get())) {
+            std::vector<double> want(nc * nc, 0.0);
+            for (int id = 0; id < e->num_maps(); ++id) {
+                double w = 0;
+                for (int p = 0; p < nc; ++p) w += e->joint()[(size_t)id * nc + p];
+                // L = 2, cell 0 most significant
+                for (int k = 0; k < nc; ++k)
+                    for (int j = 0; j < nc; ++j)
+                        if ((id >> (nc - 1 - k) & 1) && (id >> (nc - 1 - j) & 1)) want[k * nc + j] += w;
+            }
+            CHECK(max_abs_diff(pair, want) < 0.02, "exact: pairs off by %.4f", max_abs_diff(pair, want));
+        }
+    }
+}
+
 // Open water: the grid edge no longer reveals position, so even 3x3 has
 // genuine localisation uncertainty; filters must still match the exact one.
 static void test_open_water() {
@@ -1057,6 +1101,34 @@ static void test_inf_large_r() {
         }
 }
 
+// GOSPA tracking must not change the run
+static void test_gospa() {
+    std::printf("gospa tracking\n");
+    Config c;
+    c.n = 14;
+    c.horizon = 25;
+    c.q = {0.9, 0.05, 0.05};
+    c.mission = true;
+    c.particles = 50;
+    c.dest_horizon = 15;
+    c.shield_delta = 0.02;
+    Episode plain(c, "rbpf", "dest", 4), ep(c, "rbpf", "dest", 4);
+    plain.run();
+    GospaOptions o;
+    o.every = 5, o.samples = 10;
+    CHECK(ep.track_gospa(o), "tracking");
+    ep.run();
+    CHECK(plain.path() == ep.path(), "tracking changed the path");
+    CHECK(plain.belief().cell_marginals() == ep.belief().cell_marginals(), "tracking changed the belief");
+    CHECK(ep.gospa_scores().front().t == 0 && ep.gospa_scores().back().t == ep.t(), "gospa times");
+    c.q = {};  // uniform prior, n = 20: about 133 expected mines
+    c.n = 20;
+    Episode dense(c, "rbpf", "dest", 4);
+    CHECK(!dense.track_gospa(o) && dense.gospa_scores().empty(), "dense maps are not tracked");
+    const Gospa g = gospa({{5, 5}, {10, 10}, {3, 15}}, {{5, 6}, {10, 10}, {18, 2}}, 2);
+    CHECK(g.total == 3 && g.loc == 1 && g.missed == 1 && g.extra == 1, "gospa example");
+}
+
 static void test_infinite_grid() {
     std::printf("infinite grid (boundary=unknown)\n");
     guarded("T1 mask / large r", test_inf_mask);
@@ -1074,6 +1146,7 @@ int main() {
     test_known_position_agreement();
     test_inspect();
     test_rbpf_vs_exact();
+    test_sample_map();
     test_open_water();
     test_joint_safety();
     test_stay_and_shield();
@@ -1086,6 +1159,7 @@ int main() {
     test_cc_mcts();
     test_mission();
     test_mines_in_area();
+    test_gospa();
     test_infinite_grid();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);

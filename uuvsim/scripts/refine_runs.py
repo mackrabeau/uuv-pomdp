@@ -35,7 +35,14 @@ unpaired. r <= 9 (256-bit observation mask), so k <= 3.
     python uuvsim/scripts/refine_runs.py            # desktop: k=1,2,3, 16 seeds
     python uuvsim/scripts/refine_runs.py --set particles=1000   # particle check
 
-Output: results/refine/<tag>/episodes.csv (saved after every batch), SUMMARY.md.
+Map quality: GOSPA (uuvsim.metrics, evaluation only) after LOC_WINDOW old-cell
+steps (a fixed time, so run length does not matter) and at the end, for the
+whole map, the clearance area A, and A plus c cells of padding. The cut-off c grows with the grid: c old
+cells = c x k fine cells. Distances and scores are in old cells. Main score:
+expected GOSPA of mines + objects in A at the end, with the first --gospa_c.
+
+Output: results/refine/<tag>/episodes.csv and gospa.csv (each episode is saved
+as soon as it finishes), SUMMARY.md.
 """
 
 from __future__ import annotations
@@ -45,15 +52,19 @@ import csv
 import os
 import shlex
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 import uuvsim
+from uuvsim.metrics import map_scores, pad_mask
 from uuvsim.setups import make_config
 from uuvsim.stats import Z95, mean_ci
 
 BASE_N = 20
+DECLARE_P = 0.95  # reported mines (the Config default of declare_p)
 LOC_WINDOW = 60  # old-cell steps: localisation error is averaged over a fixed window
 SCALED = {"n", "r", "p0", "horizon", "q", "world_q", "world_mines", "world_objects", "slip", "shield_delta",
           "beta", "lambda_move", "lambda_mine", "lambda_obj", "d_min", "dest_horizon", "home_size", "home_r0",
@@ -98,6 +109,98 @@ def episode_row(k, pol, seed, log):
     }
 
 
+def gospa_row(ep, k, pol, seed, when, scope, samples, cutoffs):
+    mask = {"all": None, "area": ep.area_mask, "area_pad": pad_mask(ep.area_mask, cutoffs[0] * k)}[scope]
+    return {"k": k, "policy": pol, "seed": seed, "when": when, "scope": scope, "t": ep.t / k,
+            **map_scores(ep.true_map, samples, ep.cell_marginals(), cutoffs, scale=k, mask=mask,
+                         declare_p=DECLARE_P)}
+
+
+def run_episode(cfg, k, pol, seed, cutoffs, num_samples):
+    """One episode: its rows for each CSV, {file name: rows}."""
+    ep = uuvsim.Episode(cfg, "rbpf", pol, seed)
+    scores = []
+    for when, t in ((f"t{LOC_WINDOW}", LOC_WINDOW * k), ("end", cfg.horizon)):
+        while not ep.done and ep.t < t:  # an episode that ended earlier is scored at its end
+            ep.step()
+        samples = ep.sample_maps(num_samples, seed=seed)
+        scores += [gospa_row(ep, k, pol, seed, when, s, samples, cutoffs) for s in ("all", "area", "area_pad")]
+    return {"episodes": [episode_row(k, pol, seed, ep.log())], "gospa": scores}
+
+
+def save_csv(path, rows):
+    tmp = path + ".tmp"  # a crash while writing can't damage the saved file
+    with open(tmp, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(tmp, path)
+
+
+class Results:
+    """Rows of every CSV, saved whenever an episode finishes, in a fixed order."""
+
+    def __init__(self, out, ks, policies):
+        self.out, self.ks, self.policies = out, ks, policies
+        self.rows, self.lock = {}, threading.Lock()
+
+    def add(self, new):
+        with self.lock:
+            for name, rows in new.items():
+                have = self.rows.setdefault(name, [])
+                have += rows
+                have.sort(key=lambda r: (self.ks.index(r["k"]), self.policies.index(r["policy"]), r["seed"]))
+                save_csv(os.path.join(self.out, f"{name}.csv"), have)
+
+
+def gospa_summary(scores, ks, policies, cutoffs, num_samples):
+    def col(k, p, when, scope, key):
+        return [r[key] for r in scores
+                if (r["k"], r["policy"], r["when"], r["scope"]) == (k, p, when, scope)]
+
+    def ci(x):
+        m, h = mean_ci(x)
+        return f"{m:.2f} ± {h:.2f}"
+
+    c0 = cutoffs[0]
+    early = f"t{LOC_WINDOW}"
+    out = ["", "## Map quality: GOSPA (lower is better)", "",
+           f"p = 1, alpha = 2, c = {c0:g} old cells ({c0:g} x k fine cells); scores and distances in old cells, "
+           f"missed / false are counts. score = location + c/2 x (missed + false). Expected = mean over {num_samples} "
+           f"maps drawn from the particles; declared = mines with P >= {DECLARE_P:g}. Mean ± 95 % CI over episodes. "
+           f"{early} = after {LOC_WINDOW} old-cell steps (or the end, if earlier). Failed runs are longer, so the end "
+           "compares final maps, not equal times. Unexplored cells add expected false items from the prior. "
+           f"area_pad = the area plus {c0:g} old cells on every side (what the viewer shows). "
+           "**Main score: mines + objects, area, end.**", "",
+           "| policy | k | when | scope | mines + objects | mines | location | missed | false | declared mines "
+           "| location | missed | false | true / expected / declared mines |", "|" + "---|" * 14]
+    for p in policies:
+        for when in ("end", early):
+            for scope in ("area", "area_pad", "all"):
+                for k in ks:
+                    keys = [f"map_c{c0:g}"] + [f"{kind}_c{c0:g}_{part}" for kind in ("mine", "decl")
+                                              for part in ("total", "loc", "missed", "false")]
+                    counts = " / ".join(f"{np.mean(col(k, p, when, scope, key)):.1f}"
+                                        for key in ("n_mines", "n_expected", "n_declared"))
+                    out.append(f"| {p} | {k} | {when} | {scope} | " +
+                               " | ".join(ci(col(k, p, when, scope, key)) for key in keys) + f" | {counts} |")
+    if len(ks) > 1:
+        out += ["", f"### Mines + objects GOSPA at the end: difference from k = {ks[0]} (unpaired)", "",
+                "Other cut-offs check whether the choice of c changes the conclusion. Not corrected for "
+                "multiple comparisons.", "",
+                "| policy | k | scope | " + " | ".join(f"c = {c:g}" for c in cutoffs) + " |",
+                "|" + "---|" * (3 + len(cutoffs))]
+        for p in policies:
+            for scope in ("area", "area_pad", "all"):
+                for k in ks[1:]:
+                    cells = []
+                    for c in cutoffs:
+                        (ma, ha), (mb, hb) = (mean_ci(col(x, p, "end", scope, f"map_c{c:g}")) for x in (k, ks[0]))
+                        cells.append(f"{ma - mb:+.2f} ± {np.hypot(ha, hb):.2f}")
+                    out.append(f"| {p} | {k} | {scope} | " + " | ".join(cells) + " |")
+    return out
+
+
 def wilson(x):
     """Success rate and its Wilson 95 % interval (valid near 0 % and 100 %)."""
     m, p, z2 = len(x), float(np.mean(x)), Z95**2
@@ -113,7 +216,7 @@ def success_diff(a, b):
     return d, d - np.hypot(pa - la, ub - pb), d + np.hypot(ua - pa, pb - lb)
 
 
-def summary(rows, ks, policies, cfgs, args):
+def summary(rows, scores, ks, policies, cfgs, args, cutoffs):
     def col(k, p, key):
         return [r[key] for r in rows if r["k"] == k and r["policy"] == p]
 
@@ -160,6 +263,7 @@ def summary(rows, ks, policies, cfgs, args):
                 out.append(f"| {p} | {k} | {100 * d:+.0f} [{100 * lo:+.0f}, {100 * hi:+.0f}] | " +
                            " | ".join(cells) + " |")
 
+    out += gospa_summary(scores, ks, policies, cutoffs, args.gospa_samples)
     out += ["", "## Config fields that differ between k", "", "| field | " + " | ".join(f"k={k}" for k in ks) + " |",
             "|" + "---|" * (len(ks) + 1)]
     dicts = [cfgs[k].to_dict() for k in ks]
@@ -180,6 +284,9 @@ def main():
     ap.add_argument("--horizon", type=int, default=600, help="in old-cell steps (k times as many fine steps)")
     ap.add_argument("--seeds", type=int, default=16)
     ap.add_argument("--seed0", type=int, default=700_000)
+    ap.add_argument("--gospa_c", default="2,1,4",
+                    help="GOSPA cut-offs in old cells (x k in fine cells); the first is the main one")
+    ap.add_argument("--gospa_samples", type=int, default=200, help="maps drawn from the belief per score")
     ap.add_argument("--threads", type=int, default=os.cpu_count())
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", dest="overrides",
                     help="Config override for every k (not for the scaled fields)")
@@ -196,9 +303,14 @@ def main():
     ks = [int(x) for x in args.ks.split(",")]
     if min(ks) < 1:
         ap.error("--ks must be >= 1")
+    cutoffs = [float(x) for x in args.gospa_c.split(",")]
+    if min(cutoffs) <= 0 or args.gospa_samples < 1:
+        ap.error("--gospa_c must be > 0 and --gospa_samples >= 1")
     policies = [p for p in args.policies.split(",") if p]
     # build every config first, so an invalid k fails before any run
     cfgs = {k: refined_config(k, args.horizon, args.world, args.shield, args.overrides) for k in ks}
+    if any(c.declare_p != DECLARE_P for c in cfgs.values()):
+        ap.error("declare_p must stay at DECLARE_P: it also sets which mines GOSPA counts as declared")
 
     parts = [f"{args.world}", "bottom", f"k{'-'.join(map(str, ks))}", f"T{args.horizon}", f"shield-{args.shield}",
              f"s{args.seeds}", f"from{args.seed0}"] + [kv.replace("=", "-") for kv in args.overrides]
@@ -206,22 +318,26 @@ def main():
     os.makedirs(out, exist_ok=True)
     seeds = list(range(args.seed0, args.seed0 + args.seeds))
 
-    rows = []
-    for k in ks:
-        for pol in policies:
-            t0 = time.time()
-            logs = uuvsim.run_batch(cfgs[k], "rbpf", pol, seeds, threads=args.threads)
-            rows += [episode_row(k, pol, s, log) for s, log in zip(seeds, logs)]
-            print(f"k={k} {pol}: {len(seeds)} episodes in {time.time() - t0:.1f} s", flush=True)
-            with open(os.path.join(out, "episodes.csv"), "w", newline="") as fh:
-                w = csv.DictWriter(fh, fieldnames=list(rows[0]))
-                w.writeheader()
-                w.writerows(rows)
+    results = Results(out, ks, policies)
 
-    lines = summary(rows, ks, policies, cfgs, args)
+    def job(*job_args):
+        results.add(run_episode(*job_args))
+
+    # the C++ steps release the GIL, so threads run episodes in parallel
+    with ThreadPoolExecutor(max(1, args.threads)) as pool:
+        for k in ks:
+            for pol in policies:
+                t0 = time.time()
+                jobs = [pool.submit(job, cfgs[k], k, pol, s, cutoffs, args.gospa_samples) for s in seeds]
+                for j in jobs:
+                    j.result()  # each job has already saved its episode; this only raises its errors
+                print(f"k={k} {pol}: {len(seeds)} episodes in {time.time() - t0:.1f} s", flush=True)
+
+    r = results.rows
+    lines = summary(r["episodes"], r["gospa"], ks, policies, cfgs, args, cutoffs)
     with open(os.path.join(out, "SUMMARY.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
-    print(f"wrote {out}/episodes.csv and SUMMARY.md")
+    print(f"wrote {out}/: episodes.csv, gospa.csv and SUMMARY.md")
 
 
 if __name__ == "__main__":

@@ -123,6 +123,19 @@ double Belief::expect_next(const Model& m, int a, const CellFn& f) const {
     return v;
 }
 
+void Belief::sample_map(Rng& rng, std::vector<int8_t>& out) const {
+    const auto& cells = cell_marginals();
+    const int nc = (int)pos_marginal().size(), L = (int)cells.size() / nc;
+    out.resize(nc);
+    for (int k = 0; k < nc; ++k) out[k] = (int8_t)rng.categorical(&cells[(size_t)k * L], L);
+}
+
+int Belief::sample_state(Rng& rng, std::vector<int8_t>& map) const {
+    sample_map(rng, map);
+    const auto& pos = pos_marginal();
+    return rng.categorical(pos.data(), (int)pos.size());
+}
+
 double safety_cost_joint(const Model& m, const Belief& b, int a) {
     return b.expect_next(m, a, [&](int q, const double* cells) { return m.hazard(q, cells); }) + m.effort(a);
 }
@@ -487,6 +500,14 @@ double ExactBelief::expect_next(const Model& m, int a, const CellFn& f) const {
     return v;
 }
 
+int ExactBelief::sample_state(Rng& rng, std::vector<int8_t>& map) const {
+    const int nc = m_->num_cells;
+    const int s = rng.categorical(B_.data(), (int)B_.size());  // map * nc + position
+    const int id = s / nc;
+    map.assign(maps_.begin() + (size_t)id * nc, maps_.begin() + (size_t)(id + 1) * nc);
+    return s % nc;
+}
+
 void ExactBelief::marginals() {
     const Model& m = *m_;
     const int nc = m.num_cells;
@@ -689,6 +710,15 @@ double RBPFBelief::expect_next(const Model& m, int a, const CellFn& f) const {
         for (const auto& t : m.trans(pos_[i], a)) v += w_[i] * t.prob * f(t.pos, map);
     }
     return v;
+}
+
+int RBPFBelief::sample_state(Rng& rng, std::vector<int8_t>& map) const {
+    const int nc = m_->num_cells, L = m_->L;
+    const int i = rng.categorical(w_.data(), K_);
+    const double* cells = &maps_[(size_t)i * nc * L];
+    map.resize(nc);
+    for (int k = 0; k < nc; ++k) map[k] = (int8_t)rng.categorical(&cells[(size_t)k * L], L);
+    return pos_[i];
 }
 
 double RBPFBelief::ess() const {

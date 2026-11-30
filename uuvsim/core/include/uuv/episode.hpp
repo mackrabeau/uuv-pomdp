@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "uuv/belief.hpp"
+#include "uuv/gospa.hpp"
 #include "uuv/policy.hpp"
 
 namespace uuv {
@@ -81,6 +82,11 @@ public:
     const std::vector<int>& path() const { return path_; }
     const std::vector<StepRecord>& log() const { return log_; }
     const Obs& last_obs() const { return last_obs_; }
+    // score the map (gospa.hpp) now, every o.every steps from now on, and at the end.
+    // Stays off (false) when a label has more than 100 expected cells (too slow).
+    bool track_gospa(const GospaOptions& o);
+    const std::vector<GospaScore>& gospa_scores() const { return gospa_scores_; }
+    const GospaOptions& gospa_options() const { return gospa_; }
     uint64_t seed() const { return seed_; }
 
 private:
@@ -104,6 +110,9 @@ private:
     std::vector<int> path_;
     std::vector<StepRecord> log_;
     Obs last_obs_;
+    void score_gospa();
+    GospaOptions gospa_;
+    std::vector<GospaScore> gospa_scores_;
 };
 
 // Run many episodes on a thread pool (seeds[i] -> result[i]).

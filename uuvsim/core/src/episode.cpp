@@ -6,6 +6,7 @@
 #include <cmath>
 #include <exception>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 namespace uuv {
@@ -86,6 +87,28 @@ void Episode::step() {
     ++t_;
     path_.push_back(pos_);
     record(a, c_safe, c_exp, c_clear, c_term, plan_ms, filter_ms);
+    if (gospa_.every > 0 && (t_ % gospa_.every == 0 || done())) score_gospa();
+}
+
+bool Episode::track_gospa(const GospaOptions& o) {
+    gospa_ = GospaOptions{};
+    gospa_scores_.clear();
+    if (o.every <= 0) return false;
+    if (o.c <= 0 || o.scale <= 0 || o.samples < 1) throw std::invalid_argument("bad GOSPA options");
+    for (int l = 1; l < model_.L; ++l) {
+        const double expected = model_.prior()[l] * model_.num_cells;
+        if (std::max(expected, (double)std::count(map_.begin(), map_.end(), l)) > 100) return false;
+    }
+    gospa_ = o;
+    score_gospa();
+    return true;
+}
+
+void Episode::score_gospa() {
+    // own generator with the same seed every time: less jitter between steps
+    GospaScore s = map_gospa(model_, *belief_, map_, gospa_, seed_);
+    s.t = t_;
+    gospa_scores_.push_back(s);
 }
 
 void Episode::run() {

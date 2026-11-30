@@ -17,6 +17,7 @@
 // marginals (n^2 * L, cell-major), which is what costs, metrics, planners
 // and the viewer consume.
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -45,6 +46,15 @@ public:
     // independent. Used for the safety cost and the strike probability.
     using CellFn = std::function<double(int, const double*)>;
     virtual double expect_next(const Model& m, int a, const CellFn& f) const;
+    // One map M ~ pi_map (n^2 labels), for evaluation. Drawn from the JOINT
+    // belief where the filter has one (exact: a whole map; RBPF: a particle by
+    // weight, then its own cells), so dependence between cells is kept. The
+    // default (and the factored filter) draws each cell from its marginal.
+    virtual void sample_map(Rng& rng, std::vector<int8_t>& out) const;
+    // One state (M, p) ~ pi: fills the map and returns the position. Joint where
+    // the filter has a joint belief, so the map belongs to that position; the
+    // default draws the map and the position independently.
+    virtual int sample_state(Rng& rng, std::vector<int8_t>& map) const;
 
     // number of updates where no hypothesis explained y (soft fallback used)
     int fallbacks() const { return fallbacks_; }
@@ -124,6 +134,8 @@ public:
     const std::vector<double>& cell_marginals() const override { return cells_; }
     const char* name() const override { return "exact"; }
     double expect_next(const Model& m, int a, const CellFn& f) const override;
+    void sample_map(Rng& rng, std::vector<int8_t>& out) const override { sample_state(rng, out); }
+    int sample_state(Rng& rng, std::vector<int8_t>& map) const override;
 
     // joint belief B[map * n^2 + pos], maps in base-L with cell 0 most significant
     const std::vector<double>& joint() const { return B_; }
@@ -150,6 +162,8 @@ public:
     const std::vector<double>& cell_marginals() const override;
     const char* name() const override { return "rbpf"; }
     double expect_next(const Model& m, int a, const CellFn& f) const override;
+    void sample_map(Rng& rng, std::vector<int8_t>& out) const override { sample_state(rng, out); }
+    int sample_state(Rng& rng, std::vector<int8_t>& map) const override;
     void particles(std::vector<std::pair<int, double>>& out) const override;
 
     int num_particles() const { return K_; }
