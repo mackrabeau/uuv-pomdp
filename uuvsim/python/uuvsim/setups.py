@@ -6,8 +6,8 @@
     sparse-block  same, objects block motion
     uniform       uniform prior q=1/3 (paper's convergence theorems), same otherwise
     mission       sparse + clearance mission: start in a 3x3 home square (known
-                  clear), clear the channel (rows n/2-2..n/2+1) to 95 %, return
-                  home; effort 0.5 per move
+                  clear), clear the area to 95 %, return home; effort 0.5 per
+                  move. Area and true map: apply_mission_defaults
     hunt          mission + "inspect" action: identification sensor, radius 1,
                   99 % accurate
 
@@ -34,6 +34,38 @@ SETUPS = {
 }
 
 
+# true map of the missions: exact counts, whatever the agent's prior q is
+MISSION_MINES, MISSION_OBJECTS = 4, 8
+AREA_FIELDS = ("area_r0", "area_r1", "area_c0", "area_c1")
+
+
+def apply_mission_defaults(cfg, explicit=()):
+    """Default layout of a clearance mission, for whatever was not set.
+
+    * area: the bottom half of the grid, r cells in from all four of its sides
+      (n=20, r=3: rows 13-16, columns 3-16);
+    * true map: 4 mines, all inside the area, and 8 objects anywhere outside
+      the home square. The agent's prior q does not change.
+
+    explicit: names of the Config fields the caller set; they are kept. Call it
+    last, because the area depends on n and r. No effect without a mission or
+    with boundary="unknown" (make_z2 has its own layout).
+    """
+    if not cfg.mission or cfg.boundary == "unknown":
+        return
+    explicit = set(explicit)
+    if not explicit & set(AREA_FIELDS):
+        r0, r1, c0, c1 = cfg.n // 2 + cfg.r, cfg.n - 1 - cfg.r, cfg.r, cfg.n - 1 - cfg.r
+        if r0 > r1 or c0 > c1:
+            raise ValueError(f"no room for the default clearance area at n={cfg.n}, r={cfg.r} "
+                             "(needs n >= 4r + 2): set area_r0, area_r1, area_c0 and area_c1")
+        cfg.area_r0, cfg.area_r1, cfg.area_c0, cfg.area_c1 = r0, r1, c0, c1
+    if not explicit & {"world_mines", "world_objects", "world_q"}:
+        cfg.world_mines, cfg.world_objects = MISSION_MINES, MISSION_OBJECTS
+    if "world_mines_in_area" not in explicit:
+        cfg.world_mines_in_area = cfg.world_mines >= 0
+
+
 def parse_value(v: str):
     for cast in (int, float):
         try:
@@ -49,13 +81,16 @@ def parse_value(v: str):
 
 
 def make_config(setup: str, overrides=(), **kw) -> "uuvsim.Config":
-    """Config for a named setup, then keyword args, then 'KEY=VALUE' overrides."""
-    cfg = uuvsim.Config(**{**SETUPS[setup], **kw})
+    """Config for a named setup, then keyword args, then 'KEY=VALUE' overrides.
+    Missions get apply_mission_defaults for the fields that are still unset."""
+    given = {**SETUPS[setup], **kw}
+    cfg = uuvsim.Config(**given)
     for kv in overrides:
         k, v = kv.split("=", 1)
         if not hasattr(cfg, k):
             raise ValueError(f"unknown Config field: {k}")
         setattr(cfg, k, [float(x) for x in v.split(",")] if k in ("q", "world_q") else parse_value(v))
+    apply_mission_defaults(cfg, set(given) | {kv.split("=", 1)[0] for kv in overrides})
     cfg.validate()
     return cfg
 

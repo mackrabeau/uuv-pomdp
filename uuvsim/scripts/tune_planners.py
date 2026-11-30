@@ -106,7 +106,9 @@ def main():
     rows = []
     print(f"tuning {args.policy}: {len(grid)} settings x {args.episodes} episodes, budget D={args.budget}"
           f"{' (upper CI)' if args.conservative else ''}{f', <= {args.ms_budget} ms/step' if args.ms_budget else ''}\n")
-    from uuvsim.setups import SETUPS
+    from uuvsim.setups import SETUPS, apply_mission_defaults
+
+    given = {kv.split("=", 1)[0] for kv in args.set} | set(keys) | set(SETUPS[args.setup] if args.setup else ())
 
     def new_config(**kw):
         if args.setup:
@@ -123,6 +125,7 @@ def main():
         setting = dict(zip(keys, vals))
         for k, v in setting.items():
             setattr(cfg, k, v)
+        apply_mission_defaults(cfg, given)
         cfg.validate()
         if args.ms_cap > 0:
             probe = new_config(n=cfg.n, particles=cfg.particles, horizon=20)
@@ -131,6 +134,7 @@ def main():
             for kv in args.set:
                 k, v = kv.split("=", 1)
                 setattr(probe, k, parse_value(v))
+            apply_mission_defaults(probe, given)
             pl = uuvsim.run_batch(probe, "rbpf", args.policy, [seeds[0]], threads=1)[0]
             probe_ms = float(pl["plan_ms"][1:].mean())
             if probe_ms > args.ms_cap:

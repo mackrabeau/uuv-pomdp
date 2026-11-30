@@ -335,6 +335,11 @@ PYBIND11_MODULE(_core, mod) {
              py::arg("filter") = "rbpf", py::arg("policy") = "mcts", py::arg("seed") = 0)
         .def("step", &Episode::step, py::call_guard<py::gil_scoped_release>())
         .def("run", &Episode::run, py::call_guard<py::gil_scoped_release>())
+        .def_property_readonly("area_mask", [](const Episode& e) {
+                py::array_t<bool> a({e.model().n, e.model().n});
+                for (int k = 0; k < e.model().num_cells; ++k) a.mutable_data()[k] = e.model().in_area(k);
+                return a;
+            }, "True in the clearance area")
         .def_property_readonly("done", &Episode::done)
         .def_property_readonly("complete", &Episode::complete)
         .def_property_readonly("t", &Episode::t)

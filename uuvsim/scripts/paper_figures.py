@@ -286,7 +286,7 @@ F5_VARIANTS = [("dest + inspect", "dest", {}),
                ("rh2", "rh", {}),
                ("lawnmower + return", "lawnmower", {}),
                ("dest + inspect, known position", "dest", {"known_position": True})]
-WORLDS = [("prior world (≈20 mines + 20 MLOs)", {}),
+WORLDS = [("prior world (≈20 mines + 20 MLOs)", {"world_mines": -1, "world_objects": -1}),
           ("sparse world (4 mines + 8 MLOs)", {"world_mines": 4, "world_objects": 8})]
 
 

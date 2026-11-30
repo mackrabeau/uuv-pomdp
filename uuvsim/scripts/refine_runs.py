@@ -1,14 +1,17 @@
 """Grid refinement: the 20x20 clearance mission on a k times finer grid.
 
 Same physical problem, smaller cells: every old cell becomes k x k cells.
-k = 1 is the paper's setup (f5 "dest (no inspect)": mission, T=600, seeds from
-700000). Walls stay (boundary "clip").
+k = 1 is the `mission` setup with its default layout (setups.py): the clearance
+area is the bottom half of the grid, r cells in from all its sides, and every
+mine is inside it. Not the paper's 64-mission layout (runs before 2026-11-30
+used that one). T=600, seeds from 700000. Walls stay (boundary "clip").
 
   scaled with k     n, r, area, home square, d_min, horizon, dest_horizon  (x k)
                     p0 = centre of the old launch cell
-  mines / objects   same expected number: q_l / k^2 for the prior AND the world
-                    (--world sparse: exactly 4 mines + 8 objects at every k,
-                    the agent keeps the scaled prior, as in the paper)
+  mines / objects   true map: exactly 4 mines (in the area) + 8 objects at every
+                    k (--world prior: drawn from the agent's prior instead, not
+                    realistic). The agent's prior is q_l / k^2, so its expected
+                    counts stay the same
   slip              x k: per old cell travelled, k steps each slip by 1/k old
                     cell, so drift variance ~ slip_k / k; x k keeps it equal
   shield_delta      x k (--shield keep: fixed). A move next to one known mine
@@ -57,7 +60,7 @@ SCALED = {"n", "r", "p0", "horizon", "q", "world_q", "world_mines", "world_objec
           "home_c0", "area_r0", "area_r1", "area_c0", "area_c1", "boundary"}
 
 
-def refined_config(k, horizon, world="prior", shield="scale", overrides=()):
+def refined_config(k, horizon, world="sparse", shield="scale", overrides=()):
     """The 20x20 mission on a k times finer grid (rules in the module docstring)."""
     b = make_config("mission", [], n=BASE_N, horizon=horizon)  # the k = 1 values
     n = BASE_N * k
@@ -69,11 +72,13 @@ def refined_config(k, horizon, world="prior", shield="scale", overrides=()):
         "beta": b.beta ** (1.0 / k), "lambda_move": b.lambda_move / k,
         "lambda_mine": b.lambda_mine / k, "lambda_obj": b.lambda_obj / k,
         "d_min": b.d_min * k, "dest_horizon": b.dest_horizon * k, "home_size": b.home_size * k,
-        # the default channel (4 rows across the middle), scaled
-        "area_r0": (BASE_N // 2 - 2) * k, "area_r1": (BASE_N // 2 + 2) * k - 1, "area_c0": 0, "area_c1": n - 1,
+        # every old cell of the k = 1 area becomes k x k cells
+        "area_r0": b.area_r0 * k, "area_r1": (b.area_r1 + 1) * k - 1,
+        "area_c0": b.area_c0 * k, "area_c1": (b.area_c1 + 1) * k - 1,
+        "world_mines": b.world_mines, "world_objects": b.world_objects,
     }
-    if world == "sparse":
-        kw.update(world_mines=4, world_objects=8)
+    if world == "prior":
+        kw.update(world_mines=-1, world_objects=-1)
     return make_config("mission", overrides, **kw)
 
 
@@ -118,7 +123,8 @@ def summary(rows, ks, policies, cfgs, args):
 
     out = ["# Grid refinement", "", f"Command: `{shlex.join(sys.argv)}`", "",
            f"World: {args.world}; shield: {args.shield}; {args.seeds} seeds from {args.seed0}; "
-           f"T = {args.horizon} old-cell steps; overrides: {args.overrides or 'none'}.", "",
+           f"T = {args.horizon} old-cell steps; overrides: {args.overrides or 'none'}. Area: bottom half, r cells in "
+           f"from all sides; mines only in the area: {cfgs[ks[0]].world_mines_in_area}.", "",
            "Times and distances are in old (k = 1) cells. Success: Wilson 95 % interval; the rest: mean ± 95 % CI. "
            f"Localisation error: mean distance to the true position over the first {LOC_WINDOW} old-cell steps "
            "(episodes that end earlier contribute what they have; 'short' counts them).", "",
@@ -168,7 +174,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ks", default="1,2,3", help="refinement factors; the first one is the reference")
     ap.add_argument("--policies", default="dest,lawnmower")
-    ap.add_argument("--world", choices=["prior", "sparse"], default="prior")
+    ap.add_argument("--world", choices=["sparse", "prior"], default="sparse",
+                    help="true map: 4 mines in the area + 8 objects, or drawn from the agent's prior")
     ap.add_argument("--shield", choices=["scale", "keep"], default="scale")
     ap.add_argument("--horizon", type=int, default=600, help="in old-cell steps (k times as many fine steps)")
     ap.add_argument("--seeds", type=int, default=16)
@@ -193,7 +200,7 @@ def main():
     # build every config first, so an invalid k fails before any run
     cfgs = {k: refined_config(k, args.horizon, args.world, args.shield, args.overrides) for k in ks}
 
-    parts = [f"{args.world}", f"k{'-'.join(map(str, ks))}", f"T{args.horizon}", f"shield-{args.shield}",
+    parts = [f"{args.world}", "bottom", f"k{'-'.join(map(str, ks))}", f"T{args.horizon}", f"shield-{args.shield}",
              f"s{args.seeds}", f"from{args.seed0}"] + [kv.replace("=", "-") for kv in args.overrides]
     out = args.out or os.path.join("results", "refine", "_".join(parts) + ("_smoke" if args.smoke else ""))
     os.makedirs(out, exist_ok=True)

@@ -27,6 +27,7 @@ import numpy as np
 
 import uuvsim
 from uuvsim.plots import plot_curves
+from uuvsim.setups import apply_mission_defaults
 from uuvsim.stats import paired_diff
 
 PLOT_METRICS = ["hamming", "msee_pos", "map_accuracy", "disc_cost", "mine_strikes", "H_fact"]
@@ -54,6 +55,7 @@ def make_config(args, info: str) -> uuvsim.Config:
         if not hasattr(cfg, k):
             raise SystemExit(f"unknown config field: {k}")
         setattr(cfg, k, [float(x) for x in v.split(",")] if k in ("q", "world_q") else parse_value(v))
+    apply_mission_defaults(cfg, {kv.split("=", 1)[0] for kv in args.set})
     cfg.validate()
     return cfg
 

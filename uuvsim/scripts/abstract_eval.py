@@ -36,7 +36,8 @@ from paper_figures import INSPECT, STAY, effort_table, first_step  # same effort
 MACROS = {1: "go home", 5: "go region", 9: "clear region", 6: "relocalize", 7: "scan", 8: "inspect",
           10: "inspect cluster", -1: "fallback"}
 KINDS = {0: "single move", 1: "go home", 2: "area target", 3: "sweep", 4: "frontier", -1: "fallback"}  # dest
-WORLDS = [("prior world", {}), ("sparse world", {"world_mines": 4, "world_objects": 8})]
+WORLDS = [("prior world", {"world_mines": -1, "world_objects": -1}),
+          ("sparse world", {"world_mines": 4, "world_objects": 8})]
 ABLATION = [("dest", "dest", {}),
             ("abstract", "abstract", {}),
             ("abstract, no relocalize", "abstract", {"abs_reloc": False}),

@@ -23,7 +23,8 @@ from uuvsim.setups import make_config
 from uuvsim.stats import mean_ci
 
 GO_HOME = 1
-WORLDS = [("prior world", {}), ("sparse world", {"world_mines": 4, "world_objects": 8})]
+WORLDS = [("prior world", {"world_mines": -1, "world_objects": -1}),
+          ("sparse world", {"world_mines": 4, "world_objects": 8})]
 VARIANTS = [("dest", "dest", {}),
             ("abstract", "abstract", {}),
             ("abstract + inspect cluster", "abstract", {"abs_inspect_cluster": True})]

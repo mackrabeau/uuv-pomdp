@@ -26,7 +26,8 @@ from uuvsim.stats import mean_ci, paired_diff
 from paper_figures import INSPECT, STAY, effort_table, first_step  # same effort / speed metrics
 
 KINDS = {0: "single move", 1: "go home", 2: "area target", 3: "sweep", 4: "frontier", -1: "fallback"}
-WORLDS = [("prior world", {}), ("sparse world", {"world_mines": 4, "world_objects": 8})]
+WORLDS = [("prior world", {"world_mines": -1, "world_objects": -1}),
+          ("sparse world", {"world_mines": 4, "world_objects": 8})]
 SEED0 = 700_000  # paper seed block (paper_figures.py)
 
 
