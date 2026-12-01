@@ -16,7 +16,8 @@ from uuvsim.metrics import gospa, map_scores, pad_mask
 from uuvsim.setups import make_config
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from paper_figures import GOSPA_C, gospa_table, gospa_values, run_scored  # noqa: E402
+from paper_figures import F5_VARIANTS, GOSPA_C, gospa_table, gospa_values, run_scored  # noqa: E402
+from refine_runs import refined_config  # noqa: E402
 
 
 def brute_force(x, y, c):
@@ -157,7 +158,7 @@ def test_episode_bindings():
 
 def test_run_scored():
     """The mission scripts' scoring gives the same runs as run_batch, and its actions replay them."""
-    cfg = make_config("hunt", [], n=20, horizon=70)
+    cfg = make_config("mission", [], n=20, horizon=70)
     seeds = [5, 3, 4]  # not sorted: the rows must follow the seed order
     res = {}
     for pol in ("lawnmower", "dest"):
@@ -184,6 +185,15 @@ def test_run_scored():
     assert len({x.count("|") for x in table[:8]}) == 1 and len({x.count("|") for x in table[8:]}) == 1
     plain = make_config("sparse", [], n=10, horizon=3)  # no mission: no scores
     assert run_scored(plain, "random", [1], 1)[1] == {}
+
+
+def test_no_inspect():
+    """The mission comparison doesn't use inspect, and its dest is the k = 1 refinement run."""
+    cfg = make_config("mission", [], n=20, horizon=600)
+    assert not cfg.inspect and cfg.stay_no_slip
+    assert refined_config(1, 600).to_dict() == cfg.to_dict()
+    assert not any(refined_config(k, 600).inspect for k in (1, 2, 3))
+    assert [over for _, pol, over in F5_VARIANTS if pol == "dest"] == [{}, {"known_position": True}]
 
 
 if __name__ == "__main__":

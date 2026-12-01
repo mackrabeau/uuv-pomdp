@@ -25,8 +25,7 @@ from uuvsim.stats import mean_ci
 GO_HOME = 1
 WORLDS = [("sparse world", {"world_mines": 4, "world_objects": 8})]
 VARIANTS = [("dest", "dest", {}),
-            ("abstract", "abstract", {}),
-            ("abstract + inspect cluster", "abstract", {"abs_inspect_cluster": True})]
+            ("abstract", "abstract", {})]
 SEED0 = 700_000  # paper seed block
 
 
@@ -90,7 +89,7 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     seeds = list(range(SEED0, SEED0 + args.episodes))
-    md = [f"# When does abstract choose GoHome? (hunt, n=20, T={args.horizon}, {args.episodes} paired seeds, "
+    md = [f"# When does abstract choose GoHome? (mission, n=20, T={args.horizon}, {args.episodes} paired seeds, "
           f"seed block {SEED0})\n",
           "Shares are per-episode means of the share of decision steps (± 95 % CI over episodes). "
           "'before clear' = area not yet cleared in the belief when GoHome was chosen; 'parked' = UUV "
@@ -104,7 +103,7 @@ def main():
                   "failures parked home uncleared |\n|" + "---|" * 12)
         raw[world] = {}
         for name, pol, over in VARIANTS:
-            cfg = make_config("hunt", [], n=20, horizon=args.horizon, **wover, **over)
+            cfg = make_config("mission", [], n=20, horizon=args.horizon, **wover, **over)
             logs = uuvsim.run_batch(cfg, "rbpf", pol, seeds, threads=args.threads)
             st = [episode_stats(l, args.window) for l in logs]
             raw[world][name] = st

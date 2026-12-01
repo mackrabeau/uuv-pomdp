@@ -14,15 +14,17 @@ configuration gives the same numbers wherever it appears.
   f2  online planners vs quantized exact VI (toy)       -> compare_exact_vi.py
   f3  stall vs slip: coverage / map error / H(pos), rh2, n40, + known position
       (only with --only f3: its true maps are drawn from the prior q)
-  f4  safety knee: mission success vs strikes over the shield delta (hunt)
-  f5  mission comparison: dest +/- inspect, rh2, lawnmower, dest known position
-  f6  success vs time Pareto: effort weight lambda_move sweep (hunt, tuned)
+  f4  safety knee: mission success vs strikes over the shield delta
+  f5  mission comparison: dest, rh2, lawnmower, dest known position
+  f6  success vs time Pareto: effort weight lambda_move sweep (tuned)
   f7  tails: q95 / CVaR90 of map error and strikes (from f5, no extra runs)
-  f8  Shannon vs Rao exploration cost in the mission (hunt), incl. tails
+  f8  Shannon vs Rao exploration cost in the mission, incl. tails
   f9  cost ablation: exploration + clearance vs clearance only vs exploration
-      only (+ neither), dest + inspect
+      only (+ neither), dest
 
 The missions (f4-f9) use the sparse world: 4 mines in the area + 8 objects.
+They don't use the inspect action (setup `mission`); "stay" holds position
+without slip and takes a normal sonar reading.
 Their GOSPA map scores (uuvsim.metrics, evaluation only, no planner uses them)
 and actions are saved in raw.json; f5 also has GOSPA tables.
 
@@ -62,7 +64,7 @@ def disc_strikes(log, beta):
 
 
 SEED0 = 700_000
-STAY, INSPECT = 0, 9  # action indices (model.cpp: 0 = stay, 1-8 = moves, 9 = inspect)
+STAY = 0  # action index (model.cpp: 0 = stay, 1-8 = moves)
 GOSPA_C = (2.0, 1.0, 4.0)  # cut-offs in cells, main one first (refine_runs.py defaults)
 GOSPA_SAMPLES = 200
 GOSPA_SCOPES = ("area", "area_pad", "all")
@@ -163,11 +165,11 @@ def run_variants(setup, variants, n, horizon, seeds, threads, common=None):
             "disc_strikes": [disc_strikes(l, cfg.beta) for l in logs],
             "distinct": [float(len(set(l["true_pos"].astype(int).tolist()))) for l in logs],
             "still": [float(np.mean(np.diff(l["true_pos"]) == 0)) for l in logs],
-            # effort / speed: cells actually moved (incl. slips), commanded moves, inspect
-            # actions, and the first step with P_clear >= target (nan if never)
+            # effort / speed: cells actually moved (incl. slips), commanded moves, stays,
+            # and the first step with P_clear >= target (nan if never)
             "distance": [float(np.sum(np.diff(l["true_pos"]) != 0)) for l in logs],
-            "moves_cmd": [float(np.sum((l["action"][1:] != STAY) & (l["action"][1:] != INSPECT))) for l in logs],
-            "inspects": [float(np.sum(l["action"][1:] == INSPECT)) for l in logs],
+            "moves_cmd": [float(np.sum(l["action"][1:] != STAY)) for l in logs],
+            "stays": [float(np.sum(l["action"][1:] == STAY)) for l in logs],
             "t_clear": [first_step(l["cleared"]) for l in logs],
             "H_pos": [max(0.0, float(np.mean(l["H_pos"]))) for l in logs],  # rounding: -1e-17 -> 0
             "clearance": [float(l["clearance"][-1]) for l in logs],
@@ -202,14 +204,15 @@ def ci_sub(vals, d=0):
 def effort_table(md, res):
     """effort and speed per mission for every variant in res (mean ± 95 % CI);
     times are over the missions that got there, so they are not paired"""
-    md.append("Effort and speed (per mission; strike-free = completed with 0 mine strikes):\n")
-    md.append("| variant | strike-free success | distance travelled | moves commanded | inspects | "
+    md.append("Effort and speed (per mission; strike-free = completed with 0 mine strikes; stays include any "
+              "waiting until T in failed missions):\n")
+    md.append("| variant | strike-free success | distance travelled | moves commanded | stays | "
               "steps to clearance | steps to complete |\n|---|---|---|---|---|---|---|")
     for name, r in res.items():
         clean = np.asarray(r["success"]) * (np.asarray(r["strikes"]) == 0)
         t_done = [t if s else float("nan") for t, s in zip(r["t_end"], r["success"])]
         md.append(f"| {name} | {ci_str(clean, 0, 100)} % | {ci_str(r['distance'], 0)} | "
-                  f"{ci_str(r['moves_cmd'], 0)} | {ci_str(r['inspects'], 0)} | {ci_sub(r['t_clear'])} | "
+                  f"{ci_str(r['moves_cmd'], 0)} | {ci_str(r['stays'], 0)} | {ci_sub(r['t_clear'])} | "
                   f"{ci_sub(t_done)} |")
     md.append("")
 
@@ -332,7 +335,7 @@ def f4(args, out, md):
     seeds = paper_seeds(args)
     deltas = [0.0, 0.005, 0.01, 0.015, 0.02, 0.03, 0.05]
     variants = [(f"delta {d:g}", "dest", {"shield_delta": d}) for d in deltas]
-    res = run_variants("hunt", variants, 20, T, seeds, args.threads)
+    res = run_variants("mission", variants, 20, T, seeds, args.threads)
     fig, ax = new_fig(2, w=3.4)
     knee = 0.1 / 8
     xs = [d for d in deltas if d > 0]
@@ -348,7 +351,7 @@ def f4(args, out, md):
         a.set_title(label, fontsize=9, color=INK)
     ax[0].legend(frameon=False, fontsize=8)
     save(fig, out, "f4_safety_knee")
-    md.append(f"## f4. Safety knee (dest + inspect, hunt, n=20, T={T}, {len(seeds)} paired seeds)\n")
+    md.append(f"## f4. Safety knee (dest, mission, n=20, T={T}, {len(seeds)} paired seeds)\n")
     md.append("| shield δ | success | strikes / mission | P(no strike) | median t complete | still | "
               "Δ success vs δ=0.02 (paired) |\n|---|---|---|---|---|---|---|")
     ref = res["delta 0.02"]
@@ -364,11 +367,10 @@ def f4(args, out, md):
     return res
 
 
-F5_VARIANTS = [("dest + inspect", "dest", {}),
-               ("dest (no inspect)", "dest", {"inspect": False}),
+F5_VARIANTS = [("dest", "dest", {}),
                ("rh2", "rh", {}),
                ("lawnmower + return", "lawnmower", {}),
-               ("dest + inspect, known position", "dest", {"known_position": True})]
+               ("dest, known position", "dest", {"known_position": True})]
 WORLDS = [("sparse world (4 mines + 8 MLOs)", {"world_mines": 4, "world_objects": 8})]
 
 
@@ -376,21 +378,21 @@ def f5(args, out, md):
     T = 150 if args.quick else 600
     seeds = paper_seeds(args)
     allres = {}
-    md.append(f"## f5. Mission comparison (hunt, n=20, T={T}, {len(seeds)} paired seeds)\n")
+    md.append(f"## f5. Mission comparison (mission, n=20, T={T}, {len(seeds)} paired seeds)\n")
     fig, ax = new_fig(3, w=3.2, h=3.0)
     for wi, (world, wover) in enumerate(WORLDS):
         print(f"  world: {world}", flush=True)
-        res = run_variants("hunt", F5_VARIANTS, 20, T, seeds, args.threads, common=wover)
+        res = run_variants("mission", F5_VARIANTS, 20, T, seeds, args.threads, common=wover)
         allres[world] = res
-        ref = res["dest + inspect"]
+        ref = res["dest"]
         md.append(f"### {world}\n")
         md.append("| planner | success | median t complete | strikes / mission | final map error | "
-                  "mines found in A | Δ success vs dest+inspect | Δ strikes |\n|---|---|---|---|---|---|---|---|")
+                  "mines found in A | Δ success vs dest | Δ strikes |\n|---|---|---|---|---|---|---|---|")
         for name, _, _ in F5_VARIANTS:
             r = res[name]
             p = paired_diff(r["success"], ref["success"])
             q = paired_diff(r["strikes"], ref["strikes"])
-            same = name == "dest + inspect"
+            same = name == "dest"
             md.append(f"| {name} | {ci_str(r['success'], 0, 100)} % | {fmt(t_complete(r), 0)} | "
                       f"{ci_str(r['strikes'], 2)} | {ci_str(r['hamming'])} | "
                       f"{sum(r['area_mines_found']):.0f}/{sum(r['area_mines_total']):.0f} | "
@@ -399,14 +401,14 @@ def f5(args, out, md):
                       + " |")
         md.append("")
         effort_table(md, res)
-        gospa_table(md, res, "dest + inspect")
+        gospa_table(md, res, "dest")
         x = np.arange(len(F5_VARIANTS)) + (wi - (len(WORLDS) - 1) / 2) * 0.3
         for a, key, scale in ((ax[0], "success", 100), (ax[1], "strikes", 1), (ax[2], "hamming", 1)):
             for xi, (name, _, _) in zip(x, F5_VARIANTS):
                 errbar(a, xi, res[name][key], PALETTE[wi], marker="o" if wi == 0 else "s", scale=scale,
                        hi=100 if key == "success" else None,
                        label=world if (key == "success" and name == F5_VARIANTS[0][0]) else None)
-    labels = ["dest+insp", "dest", "rh2", "lawn+ret", "dest+insp\nknown pos"]
+    labels = ["dest", "rh2", "lawn+ret", "dest\nknown pos"]
     for a, t in zip(ax, ["mission success (%)", "mine strikes per mission", "final map error"]):
         a.set_xticks(range(len(labels)), labels, fontsize=7, rotation=30)
         a.set_title(t, fontsize=9, color=INK)
@@ -423,7 +425,7 @@ def f6(args, out, md):
     seeds = paper_seeds(args)
     moves = [0.0, 0.5, 1.0, 2.0, 4.0]
     variants = [(f"lambda_move {v:g}", "dest", {"lambda_move": v}) for v in moves]
-    res = run_variants("hunt", variants, 20, T, seeds, args.threads)
+    res = run_variants("mission", variants, 20, T, seeds, args.threads)
     fig, ax = new_fig(1, w=3.8, h=3.0)
     pts = []
     for i, v in enumerate(moves):
@@ -437,7 +439,7 @@ def f6(args, out, md):
     ax[0].set_xlabel("median steps to complete (successful missions)", fontsize=9, color=INK2)
     ax[0].set_ylabel("mission success (%)", fontsize=9, color=INK2)
     save(fig, out, "f6_pareto_effort")
-    md.append(f"## f6. Success vs time: effort weight sweep (dest + inspect, hunt, tuned defaults, "
+    md.append(f"## f6. Success vs time: effort weight sweep (dest, mission, tuned defaults, "
               f"{len(seeds)} paired seeds)\n")
     md.append("| λ_move | success | median t complete | strikes / mission |\n|---|---|---|---|")
     for v in moves:
@@ -464,7 +466,7 @@ def f8(args, out, md):
     seeds = paper_seeds(args)
     variants = [("Shannon", "dest", {"info": uuvsim.InfoMeasure.Shannon}),
                 ("Rao (W~1, Hamming metric)", "dest", {"info": uuvsim.InfoMeasure.Rao})]
-    res = run_variants("hunt", variants, 20, T, seeds, args.threads)
+    res = run_variants("mission", variants, 20, T, seeds, args.threads)
     ref, rao = res["Shannon"], res["Rao (W~1, Hamming metric)"]
     fig, ax = new_fig(1, w=3.6, h=2.8)
     bins = np.linspace(0, max(max(ref["hamming"]), max(rao["hamming"])) + 1, 20)
@@ -476,7 +478,7 @@ def f8(args, out, md):
     save(fig, out, "f8_shannon_vs_rao")
     p = paired_diff(rao["hamming"], ref["hamming"])
     s = paired_diff(rao["success"], ref["success"])
-    md.append(f"## f8. Shannon vs Rao exploration cost (dest + inspect, hunt, {len(seeds)} paired seeds)\n")
+    md.append(f"## f8. Shannon vs Rao exploration cost (dest, mission, {len(seeds)} paired seeds)\n")
     md.append("| cost | success | map error mean / q95 / CVaR90 | strikes / mission |\n|---|---|---|---|")
     for name, r in res.items():
         md.append(f"| {name} | {ci_str(r['success'], 0, 100)} % | {np.mean(r['hamming']):.1f} / "
@@ -503,13 +505,13 @@ def f9(args, out, md):
     T = 150 if args.quick else 600
     seeds = paper_seeds(args)
     allres = {}
-    md.append(f"## f9. Cost ablation: exploration vs clearance term ({args.f9_policy} + inspect, hunt, n=20, T={T}, "
+    md.append(f"## f9. Cost ablation: exploration vs clearance term ({args.f9_policy}, mission, n=20, T={T}, "
               f"{len(seeds)} paired seeds)\n")
     fig, ax = new_fig(3, w=3.2, h=3.0)
     for wi, (world, wover) in enumerate(WORLDS):
         print(f"  world: {world}", flush=True)
         variants = [(name, args.f9_policy, over) for name, _, over in F9_VARIANTS]
-        res = run_variants("hunt", variants, 20, T, seeds, args.threads, common=wover)
+        res = run_variants("mission", variants, 20, T, seeds, args.threads, common=wover)
         allres[world] = res
         ref = res[F9_VARIANTS[0][0]]
         md.append(f"### {world}\n")

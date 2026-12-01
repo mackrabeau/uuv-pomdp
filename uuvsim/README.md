@@ -104,10 +104,14 @@ python uuvsim/scripts/paper_figures.py --only f4 f5
 The `mission` and `hunt` setups now have a new default layout: the clearance
 area is the bottom half of the grid, `r` cells in from all sides, with 4 mines
 in it and 8 objects outside home (`apply_mission_defaults` in
-`python/uuvsim/setups.py`). `paper_figures.py` uses these setups, so its mission
-figures no longer match earlier runs by default. Explicit settings still
+`python/uuvsim/setups.py`). `paper_figures.py` uses the `mission` setup, so its
+mission figures no longer match earlier runs by default. Explicit settings still
 override the layout. Its missions only use this sparse world. f3 draws its maps
 from the prior, so it only runs with `--only f3`.
+
+The experiment scripts don't use the `inspect` action (future work). It is still in
+the code, and the `hunt` setup turns it on. The `stay` action holds position without
+slip in these setups and takes a normal sonar reading.
 
 For missions, `paper_figures.py` and `abstract_eval.py` also save GOSPA map scores
 and every action in `raw.json`. The mission comparison (f5) and `abstract_eval.py`

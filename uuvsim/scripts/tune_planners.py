@@ -21,7 +21,7 @@ Clearance mission (--objective mission): rank by success rate, then median
 time to complete, among settings meeting the strike budget. The space
 "dest-mission" tunes the mission cost weights and the destination planner:
 
-    python uuvsim/scripts/tune_planners.py --policy dest --space dest-mission --setup hunt \
+    python uuvsim/scripts/tune_planners.py --policy dest --space dest-mission --setup mission \
         --objective mission --budget 0.1 --horizon 600 --episodes 16
 """
 

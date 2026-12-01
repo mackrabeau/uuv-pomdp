@@ -1,11 +1,11 @@
 """Abstract (macro-action) planner vs dest.
 
-Paired on the paper seed block, hunt setup, sparse world. Variants: dest
+Paired on the paper seed block, mission setup (no inspect), sparse world. Variants: dest
 (default), abstract (default), and either ablations (--set ablation: no
 Relocalize, no macro commitment, no shield-aware paths) or search budgets
 (--set budget: depth x simulations), or dest ablations (--set dest: the
 base policy alone, rollout default = stay / random, single moves only),
-or the final comparison (--set final: InspectCluster, H_pos-gated
+or the final comparison (--set final: H_pos-gated
 Relocalize, and the old ablations on current code). Reports success, strike-free
 success, strikes, map error, time to complete, paired differences against
 dest, the effort / speed and GOSPA tables (evaluation only), and which macro
@@ -32,7 +32,7 @@ import uuvsim
 from uuvsim.setups import make_config
 from uuvsim.stats import mean_ci, paired_diff
 
-from paper_figures import INSPECT, STAY, effort_table, first_step, gospa_table, run_scored  # same metrics
+from paper_figures import STAY, effort_table, first_step, gospa_table, run_scored  # same metrics
 
 MACROS = {1: "go home", 5: "go region", 9: "clear region", 6: "relocalize", 7: "scan", 8: "inspect",
           10: "inspect cluster", -1: "fallback"}
@@ -63,9 +63,7 @@ DEST = [("dest", "dest", {}),
 # and fixed before this comparison
 FINAL = [("dest", "dest", {}),
          ("abstract", "abstract", {}),
-         ("abstract + inspect cluster", "abstract", {"abs_inspect_cluster": True}),
          ("abstract + reloc if H_pos > 0.3", "abstract", {"abs_reloc_hpos": 0.3}),
-         ("abstract + cluster + reloc H_pos", "abstract", {"abs_inspect_cluster": True, "abs_reloc_hpos": 0.3}),
          ("abstract, no relocalize", "abstract", {"abs_reloc": False}),
          ("abstract, no commit", "abstract", {"abs_commit": False}),
          ("abstract, no shield-aware paths", "abstract", {"abs_shield_paths": False})]
@@ -80,9 +78,7 @@ def metrics(logs, secs, pol="abstract"):
     strikes = np.array([float(l["mine_strikes"][-1]) for l in logs])
     t_end = np.array([len(l["t"]) - 1 for l in logs], float)
     choice = np.concatenate([l["choice"][1:] for l in logs]).astype(int)
-    action = np.concatenate([l["action"][1:] for l in logs]).astype(int)
     labels = KINDS if pol in ("dest", "base", "base_safe") else MACROS
-    insp = action == INSPECT
     return {
         "success": succ.tolist(),
         "clean": (succ * (strikes == 0)).tolist(),
@@ -90,16 +86,13 @@ def metrics(logs, secs, pol="abstract"):
         "hamming": [float(l["hamming"][-1]) for l in logs],
         "t_end": t_end.tolist(),
         "distance": [float(np.sum(np.diff(l["true_pos"]) != 0)) for l in logs],
-        "moves_cmd": [float(np.sum((l["action"][1:] != STAY) & (l["action"][1:] != INSPECT))) for l in logs],
-        "inspects": [float(np.sum(l["action"][1:] == INSPECT)) for l in logs],
+        "moves_cmd": [float(np.sum(l["action"][1:] != STAY)) for l in logs],
+        "stays": [float(np.sum(l["action"][1:] == STAY)) for l in logs],
         "t_clear": [first_step(l["cleared"]) for l in logs],
         "t_complete": float(np.median(t_end[succ > 0])) if succ.any() else float("nan"),
         "plan_ms": float(np.mean(np.concatenate([l["plan_ms"][1:] for l in logs]))),
         "secs": secs,
         "choice": {labels[k]: float(np.mean(choice == k)) for k in labels},
-        # executed inspects: share of steps, and which candidate / macro chose them
-        "inspect_share": float(np.mean(insp)),
-        "inspect_by": {labels[k]: float(np.mean(choice[insp] == k)) if insp.any() else float("nan") for k in labels},
     }
 
 
@@ -121,13 +114,13 @@ def main():
     args.out = args.out or OUTS[args.set]
     os.makedirs(args.out, exist_ok=True)
     seeds = list(range(SEED0, SEED0 + args.episodes))
-    md = [f"# abstract planner vs dest, {args.set} set (hunt, n=20, T={args.horizon}, {args.episodes} paired seeds, "
+    md = [f"# abstract planner vs dest, {args.set} set (mission, n=20, T={args.horizon}, {args.episodes} paired seeds, "
           f"seed block {SEED0})\n"]
     raw = {}
     for world, wover in WORLDS:
         res = {}
         for name, pol, over in VARIANTS:
-            cfg = make_config("hunt", [], n=20, horizon=args.horizon, **wover, **over)
+            cfg = make_config("mission", [], n=20, horizon=args.horizon, **wover, **over)
             t0 = time.time()
             logs, scores = run_scored(cfg, pol, seeds, args.threads)
             res[name] = {**metrics(logs, time.time() - t0, pol), **scores}
@@ -163,12 +156,6 @@ def main():
             md.append("")
         effort_table(md, res)
         gospa_table(md, res, "dest")
-        md.append("Inspects (share of executed steps; who chose them):\n")
-        md.append("| variant | inspect steps | chosen by |\n|---|---|---|")
-        for name, r in res.items():
-            by = ", ".join(f"{k} {100 * v:.0f} %" for k, v in r["inspect_by"].items() if v == v and v > 0.005)
-            md.append(f"| {name} | {100 * r['inspect_share']:.1f} % | {by or '—'} |")
-        md.append("")
         for title, pols, labels in (("Winning macro per step (share of steps):", ("abstract",), MACROS),
                                     ("Winning dest candidate per step (share of steps):", ("dest", "base", "base_safe"), KINDS)):
             names = [n for n, pol, _ in VARIANTS if pol in pols]

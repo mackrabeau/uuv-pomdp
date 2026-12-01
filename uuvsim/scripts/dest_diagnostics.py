@@ -23,7 +23,7 @@ import uuvsim
 from uuvsim.setups import make_config
 from uuvsim.stats import mean_ci, paired_diff
 
-from paper_figures import INSPECT, STAY, effort_table, first_step  # same effort / speed metrics
+from paper_figures import STAY, effort_table, first_step  # same effort / speed metrics
 
 KINDS = {0: "single move", 1: "go home", 2: "area target", 3: "sweep", 4: "frontier", -1: "fallback"}
 WORLDS = [("sparse world", {"world_mines": 4, "world_objects": 8})]
@@ -42,8 +42,8 @@ def metrics(logs):
         "hamming": [float(l["hamming"][-1]) for l in logs],
         "t_end": t_end.tolist(),
         "distance": [float(np.sum(np.diff(l["true_pos"]) != 0)) for l in logs],
-        "moves_cmd": [float(np.sum((l["action"][1:] != STAY) & (l["action"][1:] != INSPECT))) for l in logs],
-        "inspects": [float(np.sum(l["action"][1:] == INSPECT)) for l in logs],
+        "moves_cmd": [float(np.sum(l["action"][1:] != STAY)) for l in logs],
+        "stays": [float(np.sum(l["action"][1:] == STAY)) for l in logs],
         "t_clear": [first_step(l["cleared"]) for l in logs],
         "t_complete": float(np.median(t_end[succ > 0])) if succ.any() else float("nan"),
         "choice": {KINDS[k]: float(np.mean(choice == k)) for k in KINDS},
@@ -68,12 +68,12 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     seeds = list(range(SEED0, SEED0 + args.episodes))
-    md = [f"# dest diagnostics (hunt, n=20, T={args.horizon}, {args.episodes} paired seeds, seed block {SEED0})\n"]
+    md = [f"# dest diagnostics (mission, n=20, T={args.horizon}, {args.episodes} paired seeds, seed block {SEED0})\n"]
     raw = {}
     for world, wover in WORLDS:
         res = {}
         for name, over in (("dest (default)", {}), ("dest, no sweep", {"dest_sweep": False})):
-            cfg = make_config("hunt", [], n=20, horizon=args.horizon, **wover, **over)
+            cfg = make_config("mission", [], n=20, horizon=args.horizon, **wover, **over)
             res[name] = metrics(uuvsim.run_batch(cfg, "rbpf", "dest", seeds, threads=args.threads))
             print(f"  {world}: {name} done", flush=True)
         raw[world] = res
