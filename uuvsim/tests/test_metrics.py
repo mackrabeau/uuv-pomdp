@@ -3,7 +3,10 @@
     python uuvsim/tests/test_metrics.py
 """
 
+import json
+import sys
 from itertools import combinations, permutations
+from pathlib import Path
 
 import numpy as np
 
@@ -11,6 +14,9 @@ import uuvsim
 from uuvsim._core import _gospa
 from uuvsim.metrics import gospa, map_scores, pad_mask
 from uuvsim.setups import make_config
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from paper_figures import GOSPA_C, gospa_table, gospa_values, run_scored  # noqa: E402
 
 
 def brute_force(x, y, c):
@@ -147,6 +153,37 @@ def test_episode_bindings():
         if key not in ("plan_ms", "filter_ms"):
             np.testing.assert_array_equal(logs[0][key], logs[1][key], err_msg=key)
     assert ep.area_mask.sum() == 4 * 14
+
+
+def test_run_scored():
+    """The mission scripts' scoring gives the same runs as run_batch, and its actions replay them."""
+    cfg = make_config("hunt", [], n=20, horizon=70)
+    seeds = [5, 3, 4]  # not sorted: the rows must follow the seed order
+    res = {}
+    for pol in ("lawnmower", "dest"):
+        logs, scores = run_scored(cfg, pol, seeds, 3)
+        for a, b in zip(logs, uuvsim.run_batch(cfg, "rbpf", pol, seeds, threads=3)):
+            for key in a:
+                if key not in ("plan_ms", "filter_ms"):
+                    np.testing.assert_array_equal(a[key], b[key], err_msg=key)
+        res[pol] = json.loads(json.dumps(scores))  # as saved in raw.json
+        assert res[pol] == scores
+        assert gospa_values(scores, "end", "area", "seed") == seeds
+        for i, seed in enumerate(seeds):
+            ep = uuvsim.Episode(cfg, "rbpf", pol, seed)
+            for a in scores["actions"][i].split():
+                ep.step_with(int(a))
+            want = map_scores(ep.true_map, ep.sample_maps(200, seed=seed), ep.cell_marginals(), GOSPA_C,
+                              mask=ep.area_mask)
+            for key, value in want.items():
+                assert gospa_values(scores, "end", "area", key)[i] == value, key
+    md = []
+    gospa_table(md, res, "dest")
+    table = [x for x in "\n".join(md).split("\n") if x.startswith("|")]
+    assert len(table) == (2 + 3 * 2) + (2 + 1)  # 3 scopes x 2 variants, then the cut-offs
+    assert len({x.count("|") for x in table[:8]}) == 1 and len({x.count("|") for x in table[8:]}) == 1
+    plain = make_config("sparse", [], n=10, horizon=3)  # no mission: no scores
+    assert run_scored(plain, "random", [1], 1)[1] == {}
 
 
 if __name__ == "__main__":

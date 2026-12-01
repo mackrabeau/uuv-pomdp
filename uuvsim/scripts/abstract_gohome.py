@@ -5,7 +5,7 @@ This splits GoHome choices by whether the area was already cleared
 was already home (parked) or travelling there. Failed missions run to T and
 park, so shares are also given over a fixed early window (first 200 steps).
 
-    python uuvsim/scripts/abstract_gohome.py                # 64 seeds, both worlds
+    python uuvsim/scripts/abstract_gohome.py                # 64 seeds, sparse world
     python uuvsim/scripts/abstract_gohome.py --episodes 8   # quick
 """
 
@@ -23,8 +23,7 @@ from uuvsim.setups import make_config
 from uuvsim.stats import mean_ci
 
 GO_HOME = 1
-WORLDS = [("prior world", {"world_mines": -1, "world_objects": -1}),
-          ("sparse world", {"world_mines": 4, "world_objects": 8})]
+WORLDS = [("sparse world", {"world_mines": 4, "world_objects": 8})]
 VARIANTS = [("dest", "dest", {}),
             ("abstract", "abstract", {}),
             ("abstract + inspect cluster", "abstract", {"abs_inspect_cluster": True})]

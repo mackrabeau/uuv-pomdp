@@ -1,6 +1,6 @@
 """Abstract (macro-action) planner vs dest.
 
-Paired on the paper seed block, hunt setup, both worlds. Variants: dest
+Paired on the paper seed block, hunt setup, sparse world. Variants: dest
 (default), abstract (default), and either ablations (--set ablation: no
 Relocalize, no macro commitment, no shield-aware paths) or search budgets
 (--set budget: depth x simulations), or dest ablations (--set dest: the
@@ -8,9 +8,10 @@ base policy alone, rollout default = stay / random, single moves only),
 or the final comparison (--set final: InspectCluster, H_pos-gated
 Relocalize, and the old ablations on current code). Reports success, strike-free
 success, strikes, map error, time to complete, paired differences against
-dest, the effort / speed table, and which macro wins per step.
+dest, the effort / speed and GOSPA tables (evaluation only), and which macro
+wins per step. raw.json also has the GOSPA scores and actions.
 
-    python uuvsim/scripts/abstract_eval.py                  # 64 seeds, both worlds
+    python uuvsim/scripts/abstract_eval.py                  # 64 seeds, sparse world
     python uuvsim/scripts/abstract_eval.py --set budget     # depth / simulations
     python uuvsim/scripts/abstract_eval.py --set dest       # why dest works -> results/dest_ablation
     python uuvsim/scripts/abstract_eval.py --set final      # -> results/abstract_final
@@ -31,13 +32,12 @@ import uuvsim
 from uuvsim.setups import make_config
 from uuvsim.stats import mean_ci, paired_diff
 
-from paper_figures import INSPECT, STAY, effort_table, first_step  # same effort / speed metrics
+from paper_figures import INSPECT, STAY, effort_table, first_step, gospa_table, run_scored  # same metrics
 
 MACROS = {1: "go home", 5: "go region", 9: "clear region", 6: "relocalize", 7: "scan", 8: "inspect",
           10: "inspect cluster", -1: "fallback"}
 KINDS = {0: "single move", 1: "go home", 2: "area target", 3: "sweep", 4: "frontier", -1: "fallback"}  # dest
-WORLDS = [("prior world", {"world_mines": -1, "world_objects": -1}),
-          ("sparse world", {"world_mines": 4, "world_objects": 8})]
+WORLDS = [("sparse world", {"world_mines": 4, "world_objects": 8})]
 ABLATION = [("dest", "dest", {}),
             ("abstract", "abstract", {}),
             ("abstract, no relocalize", "abstract", {"abs_reloc": False}),
@@ -129,8 +129,8 @@ def main():
         for name, pol, over in VARIANTS:
             cfg = make_config("hunt", [], n=20, horizon=args.horizon, **wover, **over)
             t0 = time.time()
-            logs = uuvsim.run_batch(cfg, "rbpf", pol, seeds, threads=args.threads)
-            res[name] = metrics(logs, time.time() - t0, pol)
+            logs, scores = run_scored(cfg, pol, seeds, args.threads)
+            res[name] = {**metrics(logs, time.time() - t0, pol), **scores}
             print(f"  {world}: {name} done ({res[name]['secs']:.0f} s)", flush=True)
         raw[world] = res
         ref = res["dest"]
@@ -162,6 +162,7 @@ def main():
                 md.append(f"| {name} | " + " | ".join(cells) + " |")
             md.append("")
         effort_table(md, res)
+        gospa_table(md, res, "dest")
         md.append("Inspects (share of executed steps; who chose them):\n")
         md.append("| variant | inspect steps | chosen by |\n|---|---|---|")
         for name, r in res.items():

@@ -87,6 +87,11 @@ struct Config {
     int world_mines = -1;
     int world_objects = -1;
     bool world_mines_in_area = false;  // count mode + mission: mines only inside the clearance area (objects anywhere)
+    // count mode: s > 1 draws the map of the s times coarser grid (n/s, with
+    // the same seed) and puts each mine / object in the centre cell (offset
+    // s/2) of its s x s block. n, the home square and the area must line up
+    // with the blocks. Only changes the true map, not the agent's model.
+    int world_scale = 1;
 
     // ==== stage cost (paper eq. 21) ====
     double d_min = 1.0;
@@ -195,6 +200,7 @@ struct Config {
 
     std::vector<double> prior() const;
     void validate() const;   // throws std::invalid_argument
+    Config coarse_world() const;  // world_scale > 1: the coarser grid its map is drawn on
 };
 
 }  // namespace uuv

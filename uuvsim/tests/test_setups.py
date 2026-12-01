@@ -12,7 +12,7 @@ import uuvsim
 from uuvsim.setups import SETUPS, make_config, make_z2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from refine_runs import refined_config  # noqa: E402
+from refine_runs import refined_config, success_diff  # noqa: E402
 
 AREA = ("area_r0", "area_r1", "area_c0", "area_c1")
 
@@ -58,6 +58,37 @@ def test_refined_layout():
         check_world(cfg, range(10))
         prior = refined_config(k, 10, world="prior")
         assert (prior.world_mines, prior.world_mines_in_area) == (-1, False)
+
+
+def true_map(cfg, seed):
+    return uuvsim.Episode(cfg, "factored", "random", seed).true_map
+
+
+def test_refined_maps():
+    """Scaled maps: the k = 1 map with every label in the centre cell of its block."""
+    base = refined_config(1, 10)
+    for k in (2, 3):
+        cfg = refined_config(k, 10)
+        other = refined_config(k, 10, maps="independent")
+        assert (base.world_scale, cfg.world_scale, other.world_scale) == (1, k, 1)
+        assert refined_config(k, 10, world="prior").world_scale == 1
+        check_world(other, range(10))
+        same = 0
+        for seed in range(700000, 700016):
+            want = np.zeros((20 * k, 20 * k), int)
+            want[k // 2::k, k // 2::k] = true_map(base, seed)
+            assert (true_map(cfg, seed) == want).all()
+            same += (true_map(other, seed) == want).all()
+        assert same == 0  # independent maps really are different
+
+
+def test_paired_success_interval():
+    # Newcombe (1998), paired differences, method 10: 36 both, 12 only a, 2 only b, 0 neither
+    a = [1] * 36 + [1] * 12 + [0] * 2
+    b = [1] * 36 + [0] * 12 + [1] * 2
+    np.testing.assert_allclose(success_diff(a, b, True), (0.2, 0.0569, 0.3404), atol=2e-4)
+    d, lo, hi = success_diff([1] * 16, [1] * 16, True)  # all pairs agree: still an interval
+    assert d == 0 and lo < -0.1 and hi > 0.1
 
 
 def test_explicit_settings_win():

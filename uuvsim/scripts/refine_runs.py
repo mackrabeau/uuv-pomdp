@@ -12,6 +12,10 @@ used that one). T=600, seeds from 700000. Walls stay (boundary "clip").
                     k (--world prior: drawn from the agent's prior instead, not
                     realistic). The agent's prior is q_l / k^2, so its expected
                     counts stay the same
+  map layout        --maps scaled (default): the k = 1 map of the same seed, with
+                    each mine / object in the centre cell (offset k // 2) of its
+                    k x k block. --maps independent: another map at every k
+                    (runs before 2026-12-01; always used by --world prior)
   slip              x k: per old cell travelled, k steps each slip by 1/k old
                     cell, so drift variance ~ slip_k / k; x k keeps it equal
   shield_delta      x k (--shield keep: fixed). A move next to one known mine
@@ -28,8 +32,11 @@ Not the same at every k, so a difference has several possible causes:
     strikes at larger k are expected from this alone;
   * position uncertainty covers about k^2 times more cells with the same number
     of particles, and mapping a one-cell mine needs k times better localisation.
-Worlds differ between k (the same seed draws another map), so k comparisons are
-unpaired. r <= 9 (256-bit observation mask), so k <= 3.
+With scaled maps, k comparisons are paired by map, but not by noise: the number
+of steps, the slips and the sensor readings still differ. Mines and objects are
+then always on a grid with spacing k, which the agent doesn't know. With
+independent maps, k comparisons are unpaired. r <= 9 (256-bit observation mask),
+so k <= 3.
 
     python uuvsim/scripts/refine_runs.py --smoke    # laptop: code check only
     python uuvsim/scripts/refine_runs.py            # desktop: k=1,2,3, 16 seeds
@@ -68,18 +75,19 @@ import uuvsim
 from uuvsim.live import LiveView
 from uuvsim.metrics import map_scores, pad_mask
 from uuvsim.setups import make_config
-from uuvsim.stats import Z95, mean_ci
+from uuvsim.stats import Z95, mean_ci, paired_diff
 
 LIVE_DEFAULT = False  # True: open the live viewer unless --no-live is given
 BASE_N = 20
 DECLARE_P = 0.95  # reported mines (the Config default of declare_p)
 LOC_WINDOW = 60  # old-cell steps: localisation error is averaged over a fixed window
-SCALED = {"n", "r", "p0", "horizon", "q", "world_q", "world_mines", "world_objects", "slip", "shield_delta",
+SCALED = {"n", "r", "p0", "horizon", "q", "world_q", "world_mines", "world_objects", "world_scale", "slip",
+          "shield_delta",
           "beta", "lambda_move", "lambda_mine", "lambda_obj", "d_min", "dest_horizon", "home_size", "home_r0",
           "home_c0", "area_r0", "area_r1", "area_c0", "area_c1", "boundary"}
 
 
-def refined_config(k, horizon, world="sparse", shield="scale", overrides=()):
+def refined_config(k, horizon, world="sparse", shield="scale", overrides=(), maps="scaled"):
     """The 20x20 mission on a k times finer grid (rules in the module docstring)."""
     b = make_config("mission", [], n=BASE_N, horizon=horizon)  # the k = 1 values
     n = BASE_N * k
@@ -98,6 +106,8 @@ def refined_config(k, horizon, world="sparse", shield="scale", overrides=()):
     }
     if world == "prior":
         kw.update(world_mines=-1, world_objects=-1)
+    elif maps == "scaled":
+        kw["world_scale"] = k
     return make_config("mission", overrides, **kw)
 
 
@@ -164,7 +174,16 @@ class Results:
                 save_csv(os.path.join(self.out, f"{name}.csv"), have)
 
 
-def gospa_summary(scores, ks, policies, cutoffs, num_samples):
+def mean_diff(a, b, paired):
+    """Mean of a minus b and its 95 % CI half-width; paired = same maps, in the same order."""
+    if paired:
+        p = paired_diff(a, b)
+        return p["diff"], p["ci"]
+    (ma, ha), (mb, hb) = mean_ci(a), mean_ci(b)
+    return ma - mb, float(np.hypot(ha, hb))
+
+
+def gospa_summary(scores, ks, policies, cutoffs, num_samples, paired):
     def col(k, p, when, scope, key):
         return [r[key] for r in scores
                 if (r["k"], r["policy"], r["when"], r["scope"]) == (k, p, when, scope)]
@@ -196,7 +215,8 @@ def gospa_summary(scores, ks, policies, cutoffs, num_samples):
                     out.append(f"| {p} | {k} | {when} | {scope} | " +
                                " | ".join(ci(col(k, p, when, scope, key)) for key in keys) + f" | {counts} |")
     if len(ks) > 1:
-        out += ["", f"### Mines + objects GOSPA at the end: difference from k = {ks[0]} (unpaired)", "",
+        out += ["", f"### Mines + objects GOSPA at the end: difference from k = {ks[0]} "
+                f"({'paired by map' if paired else 'unpaired'})", "",
                 "Other cut-offs check whether the choice of c changes the conclusion. Not corrected for "
                 "multiple comparisons.", "",
                 "| policy | k | scope | " + " | ".join(f"c = {c:g}" for c in cutoffs) + " |",
@@ -206,8 +226,8 @@ def gospa_summary(scores, ks, policies, cutoffs, num_samples):
                 for k in ks[1:]:
                     cells = []
                     for c in cutoffs:
-                        (ma, ha), (mb, hb) = (mean_ci(col(x, p, "end", scope, f"map_c{c:g}")) for x in (k, ks[0]))
-                        cells.append(f"{ma - mb:+.2f} ± {np.hypot(ha, hb):.2f}")
+                        d, h = mean_diff(*(col(x, p, "end", scope, f"map_c{c:g}") for x in (k, ks[0])), paired)
+                        cells.append(f"{d:+.2f} ± {h:.2f}")
                     out.append(f"| {p} | {k} | {scope} | " + " | ".join(cells) + " |")
     return out
 
@@ -220,14 +240,29 @@ def wilson(x):
     return p, mid - h, mid + h
 
 
-def success_diff(a, b):
-    """Success rate of a minus b, unpaired, with Newcombe's 95 % interval."""
+def success_diff(a, b, paired):
+    """Success rate of a minus b with Newcombe's 95 % interval (1998): unpaired, or
+    paired by map (method 10, which adds the correlation phi). Unlike a normal
+    interval, it keeps a width when every pair agrees."""
     (pa, la, ua), (pb, lb, ub) = wilson(a), wilson(b)
-    d = pa - pb
-    return d, d - np.hypot(pa - la, ub - pb), d + np.hypot(ua - pa, pb - lb)
+    d, phi = pa - pb, 0.0
+    if paired:
+        a, b = np.asarray(a, bool), np.asarray(b, bool)
+        both, only_a, only_b, none = (a & b).sum(), (a & ~b).sum(), (~a & b).sum(), (~a & ~b).sum()
+        margins = float(a.sum()) * (~a).sum() * b.sum() * (~b).sum()
+        if margins > 0:
+            num = float(both * none - only_a * only_b)
+            phi = (max(num - len(a) / 2, 0.0) if num > 0 else num) / np.sqrt(margins)
+
+    def half(x, y):
+        return np.sqrt(max(x * x - 2 * phi * x * y + y * y, 0.0))
+
+    return d, d - half(pa - la, ub - pb), d + half(ua - pa, pb - lb)
 
 
 def summary(rows, scores, ks, policies, cfgs, args, cutoffs):
+    paired = args.maps == "scaled"
+
     def col(k, p, key):
         return [r[key] for r in rows if r["k"] == k and r["policy"] == p]
 
@@ -236,7 +271,7 @@ def summary(rows, scores, ks, policies, cfgs, args, cutoffs):
         return f"{m:.{d}f} ± {h:.{d}f}"
 
     out = ["# Grid refinement", "", f"Command: `{shlex.join(sys.argv)}`", "",
-           f"World: {args.world}; shield: {args.shield}; {args.seeds} seeds from {args.seed0}; "
+           f"World: {args.world}; maps: {args.maps}; shield: {args.shield}; {args.seeds} seeds from {args.seed0}; "
            f"T = {args.horizon} old-cell steps; overrides: {args.overrides or 'none'}. Area: bottom half, r cells in "
            f"from all sides; mines only in the area: {cfgs[ks[0]].world_mines_in_area}.", "",
            "Times and distances are in old (k = 1) cells. Success: Wilson 95 % interval; the rest: mean ± 95 % CI. "
@@ -260,21 +295,29 @@ def summary(rows, scores, ks, policies, cfgs, args, cutoffs):
 
     k0 = ks[0]
     if len(ks) > 1:
-        out += ["", f"## Difference from k = {k0} (unpaired: worlds differ between k)", "",
+        how = ("paired by map: the k = 1 map scaled up; the noise still differs" if paired
+               else "unpaired: maps differ between k")
+        out += ["", f"## Difference from k = {k0} ({how})", "",
                 "An interval that contains 0 means no difference was detected, not that the results are equal. "
-                "Fewer strikes at larger k are expected from geometry alone (a mine is one fine cell).", "",
-                "| policy | k | success (pp) | mine strikes | loc. error |", "|---|---|---|---|---|"]
+                "Fewer strikes at larger k are expected from geometry alone (a mine is one fine cell). "
+                "Success: Newcombe 95 % interval. "
+                + (f"Only one succeeds: maps where only this k / only k = {k0} succeeds." if paired else ""), "",
+                "| policy | k | success (pp) |" + (" only one succeeds |" if paired else "")
+                + " mine strikes | loc. error |", "|" + "---|" * (6 if paired else 5)]
         for p in policies:
             for k in ks[1:]:
-                d, lo, hi = success_diff(col(k, p, "success"), col(k0, p, "success"))
+                a, b = col(k, p, "success"), col(k0, p, "success")
+                d, lo, hi = success_diff(a, b, paired)
                 cells = []
+                if paired:
+                    cells.append(f"{sum(x > y for x, y in zip(a, b))} / {sum(x < y for x, y in zip(a, b))}")
                 for key in ("mine_strikes", "loc_err"):
-                    (ma, ha), (mb, hb) = mean_ci(col(k, p, key)), mean_ci(col(k0, p, key))
-                    cells.append(f"{ma - mb:+.2f} ± {np.hypot(ha, hb):.2f}")
+                    dm, h = mean_diff(col(k, p, key), col(k0, p, key), paired)
+                    cells.append(f"{dm:+.2f} ± {h:.2f}")
                 out.append(f"| {p} | {k} | {100 * d:+.0f} [{100 * lo:+.0f}, {100 * hi:+.0f}] | " +
                            " | ".join(cells) + " |")
 
-    out += gospa_summary(scores, ks, policies, cutoffs, args.gospa_samples)
+    out += gospa_summary(scores, ks, policies, cutoffs, args.gospa_samples, paired)
     out += ["", "## Config fields that differ between k", "", "| field | " + " | ".join(f"k={k}" for k in ks) + " |",
             "|" + "---|" * (len(ks) + 1)]
     dicts = [cfgs[k].to_dict() for k in ks]
@@ -291,6 +334,9 @@ def main():
     ap.add_argument("--policies", default="dest,lawnmower")
     ap.add_argument("--world", choices=["sparse", "prior"], default="sparse",
                     help="true map: 4 mines in the area + 8 objects, or drawn from the agent's prior")
+    ap.add_argument("--maps", choices=["scaled", "independent"], default="scaled",
+                    help="scaled: the k = 1 map of the same seed, on the finer grid; independent: another map "
+                         "at every k (always used by --world prior)")
     ap.add_argument("--shield", choices=["scale", "keep"], default="scale")
     ap.add_argument("--horizon", type=int, default=600, help="in old-cell steps (k times as many fine steps)")
     ap.add_argument("--seeds", type=int, default=16)
@@ -308,6 +354,8 @@ def main():
     args = ap.parse_args()
     if args.smoke:
         args.seeds, args.horizon = 2, 10
+    if args.world == "prior":
+        args.maps = "independent"  # there are no exact counts to scale
     for kv in args.overrides:
         if "=" not in kv:
             ap.error(f"--set needs KEY=VALUE, got {kv!r}")
@@ -321,12 +369,12 @@ def main():
         ap.error("--gospa_c must be > 0 and --gospa_samples >= 1")
     policies = [p for p in args.policies.split(",") if p]
     # build every config first, so an invalid k fails before any run
-    cfgs = {k: refined_config(k, args.horizon, args.world, args.shield, args.overrides) for k in ks}
+    cfgs = {k: refined_config(k, args.horizon, args.world, args.shield, args.overrides, args.maps) for k in ks}
     if any(c.declare_p != DECLARE_P for c in cfgs.values()):
         ap.error("declare_p must stay at DECLARE_P: it also sets which mines GOSPA counts as declared")
 
-    parts = [f"{args.world}", "bottom", f"k{'-'.join(map(str, ks))}", f"T{args.horizon}", f"shield-{args.shield}",
-             f"s{args.seeds}", f"from{args.seed0}"] + [kv.replace("=", "-") for kv in args.overrides]
+    parts = [f"{args.world}", "bottom", f"maps-{args.maps}", f"k{'-'.join(map(str, ks))}", f"T{args.horizon}",
+             f"shield-{args.shield}", f"s{args.seeds}", f"from{args.seed0}"] + [kv.replace("=", "-") for kv in args.overrides]
     out = args.out or os.path.join("results", "refine", "_".join(parts) + ("_smoke" if args.smoke else ""))
     os.makedirs(out, exist_ok=True)
     seeds = list(range(args.seed0, args.seed0 + args.seeds))

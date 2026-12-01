@@ -49,7 +49,9 @@ def main():
         run = json.load(fh)
     saved = {(r["k"], r["policy"], r["seed"]): r for r in load(args.run, "episodes")}
     todo = load(args.run, "actions")
-    cfgs = {k: refined_config(int(k), run["horizon"], run["world"], run["shield"], run["overrides"])
+    # runs saved before --maps existed used independent maps
+    maps = run.get("maps", "independent")
+    cfgs = {k: refined_config(int(k), run["horizon"], run["world"], run["shield"], run["overrides"], maps)
             for k in {r["k"] for r in todo}}
 
     def check(r):

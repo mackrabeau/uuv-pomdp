@@ -151,6 +151,7 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("world_mines", &Config::world_mines)
         .def_readwrite("world_objects", &Config::world_objects)
         .def_readwrite("world_mines_in_area", &Config::world_mines_in_area)
+        .def_readwrite("world_scale", &Config::world_scale)
         .def_readwrite("slip", &Config::slip)
         .def_readwrite("eps", &Config::eps)
         .def_readwrite("p0", &Config::p0)
@@ -235,7 +236,7 @@ PYBIND11_MODULE(_core, mod) {
                                   "lambda_mine", "lambda_obj", "strike_mine", "strike_obj", "stay_no_slip", "objects_block", "safety_eval", "shield_delta", "beta", "horizon", "particles", "resample_threshold",
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
                                   "pw_k", "pw_alpha", "rollout_eps", "threads", "eval", "value_net", "boundary", "initial_scan", "safe_launch", "world_q",
-                                  "world_mines", "world_objects", "world_mines_in_area", "mcts_cc", "cc_budget", "path_risk_weight", "path_block",
+                                  "world_mines", "world_objects", "world_mines_in_area", "world_scale", "mcts_cc", "cc_budget", "path_risk_weight", "path_block",
                                   "mission", "home_size", "home_r0", "home_c0", "area_r0", "area_r1", "area_c0", "area_c1", "clear_target",
                                   "declare_p", "lambda_clear", "lambda_move", "mission_reward", "dest_horizon", "dest_samples",
                                   "dest_area_targets", "dest_frontier_targets", "dest_sweep", "abs_region", "abs_sims", "abs_scenarios", "abs_depth", "abs_macro_len",

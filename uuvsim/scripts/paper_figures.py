@@ -1,6 +1,6 @@
 """Regenerate every figure and table of the track-1 paper in one run.
 
-    python uuvsim/scripts/paper_figures.py                    # all figures (overnight)
+    python uuvsim/scripts/paper_figures.py                    # all figures but f3 (overnight)
     python uuvsim/scripts/paper_figures.py --only f3 f4       # a subset
     python uuvsim/scripts/paper_figures.py --quick            # smoke test (minutes, tiny)
 
@@ -13,14 +13,18 @@ configuration gives the same numbers wherever it appears.
   f1  filter accuracy vs exact (factored, RBPF K)      -> compare_filters.py
   f2  online planners vs quantized exact VI (toy)       -> compare_exact_vi.py
   f3  stall vs slip: coverage / map error / H(pos), rh2, n40, + known position
+      (only with --only f3: its true maps are drawn from the prior q)
   f4  safety knee: mission success vs strikes over the shield delta (hunt)
-  f5  mission comparison: dest +/- inspect, rh2, lawnmower, dest known position;
-      two worlds (prior with MLOs; 4 mines + 8 MLOs)
+  f5  mission comparison: dest +/- inspect, rh2, lawnmower, dest known position
   f6  success vs time Pareto: effort weight lambda_move sweep (hunt, tuned)
   f7  tails: q95 / CVaR90 of map error and strikes (from f5, no extra runs)
   f8  Shannon vs Rao exploration cost in the mission (hunt), incl. tails
   f9  cost ablation: exploration + clearance vs clearance only vs exploration
-      only (+ neither), dest + inspect, both worlds
+      only (+ neither), dest + inspect
+
+The missions (f4-f9) use the sparse world: 4 mines in the area + 8 objects.
+Their GOSPA map scores (uuvsim.metrics, evaluation only, no planner uses them)
+and actions are saved in raw.json; f5 also has GOSPA tables.
 
 Tail metrics follow Gusija, Alajaji & Yuksel (2026): q95 = 95th percentile,
 CVaR90 = mean of the worst 10 % of episodes.
@@ -35,6 +39,7 @@ import subprocess
 import sys
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -42,6 +47,8 @@ import uuvsim
 from uuvsim.plots import PALETTE, _style
 from uuvsim.setups import make_config
 from uuvsim.stats import mean_ci, paired_diff
+
+from refine_runs import DECLARE_P, LOC_WINDOW, gospa_row  # same GOSPA scores as the refinement runs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INK, INK2, MUTED = "#1f1f1d", "#52514e", "#9a9994"
@@ -56,6 +63,9 @@ def disc_strikes(log, beta):
 
 SEED0 = 700_000
 STAY, INSPECT = 0, 9  # action indices (model.cpp: 0 = stay, 1-8 = moves, 9 = inspect)
+GOSPA_C = (2.0, 1.0, 4.0)  # cut-offs in cells, main one first (refine_runs.py defaults)
+GOSPA_SAMPLES = 200
+GOSPA_SCOPES = ("area", "area_pad", "all")
 
 
 def paper_seeds(args):
@@ -64,14 +74,87 @@ def paper_seeds(args):
     return list(range(SEED0, SEED0 + args.episodes))
 
 
+def run_scored(cfg, policy, seeds, threads):
+    """run_batch plus scoring: (logs, {"gospa": per-episode score rows, "actions": ...}).
+
+    The maps are scored after LOC_WINDOW steps and at the end (an episode that
+    ended earlier is scored at its end). This doesn't change the runs. The
+    actions allow rescoring without planning (Episode.step_with).
+    """
+    if not cfg.mission:  # no area, and too many mines and objects to match
+        return uuvsim.run_batch(cfg, "rbpf", policy, seeds, threads=threads), {}
+    if cfg.declare_p != DECLARE_P:
+        raise ValueError("declare_p must be DECLARE_P: it sets which mines GOSPA counts as declared")
+
+    def job(seed):
+        ep = uuvsim.Episode(cfg, "rbpf", policy, seed)
+        rows = []
+        for when, t in ((f"t{LOC_WINDOW}", min(LOC_WINDOW, cfg.horizon)), ("end", cfg.horizon)):
+            ep.run_until(t)
+            samples = ep.sample_maps(GOSPA_SAMPLES, seed=seed)
+            rows += [gospa_row(ep, 1, policy, seed, when, s, samples, GOSPA_C) for s in GOSPA_SCOPES]
+        return ep.log(), rows
+
+    with ThreadPoolExecutor(max(1, threads)) as pool:  # the C++ steps release the GIL
+        done = list(pool.map(job, seeds))
+    logs = [log for log, _ in done]
+    actions = [" ".join(str(int(a)) for a in log["action"][1:]) for log in logs]
+    return logs, {"gospa": [rows for _, rows in done], "actions": actions}
+
+
+def gospa_values(r, when, scope, key):
+    """One GOSPA value per episode, in seed order."""
+    return [row[key] for rows in r["gospa"] for row in rows if (row["when"], row["scope"]) == (when, scope)]
+
+
+def gospa_table(md, res, ref):
+    """GOSPA of every variant in res, and paired differences against the variant `ref`."""
+    c0, early = f"c{GOSPA_C[0]:g}", f"t{LOC_WINDOW}"
+
+    def diff(name, when, scope, key):
+        if name == ref:
+            return "—"
+        p = paired_diff(gospa_values(res[name], when, scope, key), gospa_values(res[ref], when, scope, key))
+        return f"{p['diff']:+.2f} ± {p['ci']:.2f}{' *' if p['significant'] else ''}"
+
+    md.append(f"GOSPA map error (lower is better; evaluation only). p = 1, alpha = 2, c = {GOSPA_C[0]:g} cells: "
+              "location error of matched items + c/2 x (missed + false). Map = mines + objects, mean over "
+              f"{GOSPA_SAMPLES} maps drawn from the belief. Declared = mines with P >= {DECLARE_P:g}. "
+              f"Scope: area = clearance area, area_pad = area + {GOSPA_C[0]:g} cells on every side, all = whole "
+              f"map. {early} = after {LOC_WINDOW} steps (or the end, if earlier); the end is at different times "
+              "for different runs. Main score: map, area, end. A low score doesn't mean the clearance was correct: "
+              f"a contact one cell off costs 1, a miss alone c/2 = {GOSPA_C[0] / 2:g}, and a miss plus a false item "
+              f"c = {GOSPA_C[0]:g}. Mean ± 95 % CI; Δ = paired vs {ref}; * = CI "
+              "excludes 0, not corrected for multiple comparisons.\n")
+    md.append(f"| variant | scope | map, end | Δ | map, {early} | Δ | declared, end | Δ | location | missed "
+              "| false |\n|" + "---|" * 11)
+    for scope in GOSPA_SCOPES:
+        for name, r in res.items():
+            cells = [name, scope]
+            for when, key in (("end", f"map_{c0}"), (early, f"map_{c0}"), ("end", f"decl_{c0}_total")):
+                cells += [ci_str(gospa_values(r, when, scope, key), 2), diff(name, when, scope, key)]
+            cells += [ci_str(gospa_values(r, "end", scope, f"decl_{c0}_{part}"), 2)
+                      for part in ("loc", "missed", "false")]
+            md.append("| " + " | ".join(cells) + " |")
+    md.append("\nSame paired differences (map, area, end) with each cut-off, to check that c doesn't change the "
+              "conclusion:\n")
+    md.append("| variant | " + " | ".join(f"c = {c:g}" for c in GOSPA_C) + " |\n|" + "---|" * (1 + len(GOSPA_C)))
+    for name in res:
+        if name != ref:
+            md.append(f"| {name} | " + " | ".join(diff(name, "end", "area", f"map_c{c:g}") for c in GOSPA_C)
+                      + " |")
+    md.append("")
+
+
 def run_variants(setup, variants, n, horizon, seeds, threads, common=None):
     """variants: [(name, policy, overrides)] -> {name: per-episode metrics}."""
     out = {}
     for name, policy, over in variants:
         cfg = make_config(setup, [], n=n, horizon=horizon, **{**(common or {}), **over})
         t0 = time.time()
-        logs = uuvsim.run_batch(cfg, "rbpf", policy, seeds, threads=threads)
+        logs, scores = run_scored(cfg, policy, seeds, threads)
         r = {
+            **scores,
             "success": [float(l["complete"][-1]) for l in logs],
             "t_end": [float(len(l["t"]) - 1) for l in logs],
             "hamming": [float(l["hamming"][-1]) for l in logs],
@@ -286,8 +369,7 @@ F5_VARIANTS = [("dest + inspect", "dest", {}),
                ("rh2", "rh", {}),
                ("lawnmower + return", "lawnmower", {}),
                ("dest + inspect, known position", "dest", {"known_position": True})]
-WORLDS = [("prior world (≈20 mines + 20 MLOs)", {"world_mines": -1, "world_objects": -1}),
-          ("sparse world (4 mines + 8 MLOs)", {"world_mines": 4, "world_objects": 8})]
+WORLDS = [("sparse world (4 mines + 8 MLOs)", {"world_mines": 4, "world_objects": 8})]
 
 
 def f5(args, out, md):
@@ -317,7 +399,8 @@ def f5(args, out, md):
                       + " |")
         md.append("")
         effort_table(md, res)
-        x = np.arange(len(F5_VARIANTS)) + (wi - 0.5) * 0.3
+        gospa_table(md, res, "dest + inspect")
+        x = np.arange(len(F5_VARIANTS)) + (wi - (len(WORLDS) - 1) / 2) * 0.3
         for a, key, scale in ((ax[0], "success", 100), (ax[1], "strikes", 1), (ax[2], "hamming", 1)):
             for xi, (name, _, _) in zip(x, F5_VARIANTS):
                 errbar(a, xi, res[name][key], PALETTE[wi], marker="o" if wi == 0 else "s", scale=scale,
@@ -445,7 +528,7 @@ def f9(args, out, md):
                       + " |")
         md.append("")
         effort_table(md, res)
-        x = np.arange(len(F9_VARIANTS)) + (wi - 0.5) * 0.3
+        x = np.arange(len(F9_VARIANTS)) + (wi - (len(WORLDS) - 1) / 2) * 0.3
         for a, key, scale in ((ax[0], "success", 100), (ax[1], "strikes", 1), (ax[2], "hamming", 1)):
             for xi, (name, _, _) in zip(x, F9_VARIANTS):
                 errbar(a, xi, res[name][key], PALETTE[wi], marker="o" if wi == 0 else "s", scale=scale,
@@ -467,7 +550,8 @@ def f9(args, out, md):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", nargs="+", default=["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"])
+    ap.add_argument("--only", nargs="+", default=["f1", "f2", "f4", "f5", "f6", "f7", "f8", "f9"],
+                    help="figures to make (default: all but f3, whose maps are drawn from the prior q)")
     ap.add_argument("--episodes", type=int, default=None, help="paired seeds per variant (default 64; quick 4)")
     ap.add_argument("--quick", action="store_true", help="tiny smoke test")
     ap.add_argument("--threads", type=int, default=os.cpu_count())

@@ -756,6 +756,56 @@ static void test_mines_in_area() {
     CHECK(throws(b), "more mines than area cells");
 }
 
+static void test_world_scale() {
+    std::printf("world_scale\n");
+    Config base;
+    base.n = 20;
+    base.mission = true;
+    base.world_mines = 4;
+    base.world_objects = 8;
+    base.world_mines_in_area = true;
+    base.area_r0 = 13, base.area_r1 = 16, base.area_c0 = 3, base.area_c1 = 16;
+    const Model m1(base);
+    for (int s : {2, 3}) {
+        Config c = base;
+        c.n = 20 * s;
+        c.p0 = (s / 2) * c.n + s / 2;
+        c.home_size = base.home_size * s;
+        c.area_r0 = 13 * s, c.area_r1 = 17 * s - 1, c.area_c0 = 3 * s, c.area_c1 = 17 * s - 1;
+        c.world_scale = s;
+        const Model m(c);
+        for (uint64_t seed = 0; seed < 100; ++seed) {
+            Rng ra(seed), rb(seed);
+            const auto coarse = m1.sample_world(ra);
+            const auto fine = m.sample_world(rb);
+            int bad = 0;
+            for (int k = 0; k < m.num_cells; ++k) {
+                const int i = m.row(k), j = m.col(k);
+                const bool centre = i % s == s / 2 && j % s == s / 2;
+                bad += fine[k] != (centre ? coarse[(i / s) * 20 + j / s] : 0);
+                bad += (fine[k] == 1 && !m.in_area(k)) || (fine[k] != 0 && m.in_home(k));
+            }
+            CHECK(bad == 0, "scale %d, seed %d: %d wrong cells", s, (int)seed, bad);
+        }
+        Config b = c;
+        b.area_r0 += 1;
+        CHECK(config_throws(b), "the area must line up with the blocks");
+        b = c;
+        b.home_size -= 1;
+        CHECK(config_throws(b), "the home square must line up with the blocks");
+        b = c;
+        b.world_mines = 57;  // fits the fine area, not its 56 blocks
+        CHECK(config_throws(b), "more mines than blocks in the area");
+        b = c;
+        b.world_mines_in_area = false;
+        b.world_mines = b.world_objects = -1;
+        CHECK(config_throws(b), "needs exact counts");
+    }
+    Config b = base;
+    b.world_scale = 0;
+    CHECK(config_throws(b), "world_scale 0");
+}
+
 static void test_inf_mask() {
     for (int r = 5; r <= 8; ++r) {
         Config c;
@@ -1216,6 +1266,7 @@ int main() {
     test_cc_mcts();
     test_mission();
     test_mines_in_area();
+    test_world_scale();
     test_snapshot();
     test_gospa();
     test_infinite_grid();

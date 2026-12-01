@@ -96,7 +96,7 @@ python uuvsim/scripts/safety_tradeoff.py --q 0.9 0.05 0.05   # strike cost vs st
 ### Paper figures (track 1)
 
 ```bash
-python uuvsim/scripts/paper_figures.py            # all figures + SUMMARY.md, overnight
+python uuvsim/scripts/paper_figures.py            # all figures but f3 + SUMMARY.md, overnight
 python uuvsim/scripts/paper_figures.py --quick    # smoke test, ~5 min
 python uuvsim/scripts/paper_figures.py --only f4 f5
 ```
@@ -106,7 +106,12 @@ area is the bottom half of the grid, `r` cells in from all sides, with 4 mines
 in it and 8 objects outside home (`apply_mission_defaults` in
 `python/uuvsim/setups.py`). `paper_figures.py` uses these setups, so its mission
 figures no longer match earlier runs by default. Explicit settings still
-override the layout.
+override the layout. Its missions only use this sparse world. f3 draws its maps
+from the prior, so it only runs with `--only f3`.
+
+For missions, `paper_figures.py` and `abstract_eval.py` also save GOSPA map scores
+and every action in `raw.json`. The mission comparison (f5) and `abstract_eval.py`
+add GOSPA tables to `SUMMARY.md`. These scores are only used for evaluation.
 
 ### Python module
 
@@ -171,6 +176,11 @@ switch episode, and A turns auto-follow on or off. M, T, S and H still work, but
 the keys that control the simulation don't. To add this to another script, see
 `python/uuvsim/live.py`. Build the viewer and the Python module from the same
 code, or the viewer may not be able to read the episodes.
+
+By default, `refine_runs.py` uses the same map at every k: the k = 1 map of the
+seed, with each mine and object in the centre cell of its k x k block
+(`Config.world_scale`). Comparisons between k are then paired by map, but the
+noise still differs. `--maps independent` draws another map at every k, as before.
 
 `refine_runs.py` saves every episode's actions. `refine_replay.py` repeats them
 and checks the results against `episodes.csv`, ignoring timings. An exact match

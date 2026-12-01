@@ -11,6 +11,31 @@ std::vector<double> Config::prior() const {
     return q;
 }
 
+Config Config::coarse_world() const {
+    const int s = world_scale;
+    const auto blocks = [s](int cells) {
+        if (cells % s != 0)
+            throw std::invalid_argument("world_scale: n, the home square and the area must line up with the blocks");
+        return cells / s;
+    };
+    Config c = *this;
+    c.world_scale = 1;
+    c.n = blocks(n);
+    c.r = 1;  // not used to draw the map
+    c.p0 = (p0 / n / s) * c.n + (p0 % n) / s;
+    if (mission) {
+        c.home_size = blocks(home_size);
+        c.home_r0 = blocks(home_r0);
+        c.home_c0 = blocks(home_c0);
+        // resolve the default channel on this grid (same rule as Model)
+        c.area_r0 = blocks(area_r0 >= 0 ? area_r0 : n / 2 - 2);
+        c.area_r1 = blocks((area_r1 >= 0 ? area_r1 : n / 2 + 1) + 1) - 1;
+        c.area_c0 = blocks(area_c0 >= 0 ? area_c0 : 0);
+        c.area_c1 = blocks((area_c1 >= 0 ? area_c1 : n - 1) + 1) - 1;
+    }
+    return c;
+}
+
 void Config::validate() const {
     if (n < 1) throw std::invalid_argument("n must be >= 1");
     if (r < 1) throw std::invalid_argument("r must be >= 1");
@@ -94,6 +119,12 @@ void Config::validate() const {
             throw std::invalid_argument("clearance area overlaps the home square");
         if (world_mines_in_area && world_mines > (r1 - r0 + 1) * (c1 - c0 + 1))
             throw std::invalid_argument("world_mines_in_area: more mines than area cells");
+    }
+    if (world_scale < 1) throw std::invalid_argument("world_scale must be >= 1");
+    if (world_scale > 1) {
+        if (world_mines < 0 && world_objects < 0)
+            throw std::invalid_argument("world_scale > 1 needs world_mines or world_objects");
+        coarse_world().validate();  // also checks that the mines and objects fit
     }
 }
 
@@ -323,6 +354,16 @@ std::vector<int8_t> Model::sample_world(Rng& rng, uint64_t* world_seed) const {
     if (world_seed) *world_seed = 0;
     const Config& c = cfg_;
     const bool safe = c.safe_launch && L > 1;
+    if (c.world_scale > 1) {
+        // same draws as the coarser grid, each label at the centre of its block
+        const int s = c.world_scale;
+        const Model coarse(c.coarse_world());
+        const auto small = coarse.sample_world(rng);
+        std::vector<int8_t> m(num_cells, 0);
+        for (int k = 0; k < coarse.num_cells; ++k)
+            m[(coarse.row(k) * s + s / 2) * n + coarse.col(k) * s + s / 2] = small[k];
+        return m;
+    }
     if (c.world_mines >= 0 || c.world_objects >= 0) {
         // count mode: exactly k mines and m objects, uniformly placed (mines
         // never on the launch cell when safe_launch)
