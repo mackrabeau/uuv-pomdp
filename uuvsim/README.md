@@ -199,24 +199,28 @@ saves step T (or the last step, if the episode ends earlier) and exits.
 gives 2400x1408. Other options: `--view mixture|pmine|pobject|entropy`,
 `--truth 1`, `--caption 0`, `--font file.ttf`.
 
-The paper's two example runs (images in `docs/`) use the `hunt` setup with a 6 x 16 clearance area
-(rows 12-17, columns 2-17, 0-indexed), 4 mines inside it (`world_mines_in_area`)
-and 10 objects anywhere except home. They were picked from seeds 1-16 (15 of 16
-succeed); only the seed differs:
+The two example runs (images in `docs/`) use the `mission` setup (no inspect)
+and its default layout: a 4 x 14 clearance area (rows 13-16, columns 3-16,
+0-indexed), 4 mines inside it (`world_mines_in_area`) and 8 objects anywhere
+except home. They were picked from seeds 1-16 (15 of 16 succeed); only the seed
+differs:
 
-- good run, seed 9: `viewer_example_good_t30.png`, `viewer_example_good_t102.png`
-  (`--auto_steps 30` / `102`; the mission completes at t = 102)
-- bad run, seed 8: `viewer_example_bad_t30.png`, `viewer_example_bad_t200.png`
+- good run, seed 3: `viewer_example_good_t30.png`, `viewer_example_good_t139.png`
+  (`--auto_steps 30` / `139`; the mission completes at t = 139)
+- bad run, seed 10: `viewer_example_bad_t30.png`, `viewer_example_bad_t200.png`
   (`--auto_steps 30` / `200`; the mission fails at T = 600)
 
 ```
-uuv_viz --figure 1 --filter rbpf --policy dest --seed 9 --n 20 --horizon 600 --mission 1
-  --inspect 1 --lambda_move 0.5 --r 3 --slip 0.1 --stay_no_slip 1
+uuv_viz --figure 1 --filter rbpf --policy dest --seed 3 --n 20 --horizon 600 --mission 1
+  --inspect 0 --lambda_move 0.5 --r 3 --slip 0.1 --stay_no_slip 1
   --info shannon --shield_delta 0.02 --objects_block 0 --q 0.9,0.05,0.05
-  --world_mines 4 --world_objects 10 --world_mines_in_area 1
-  --area_r0 12 --area_r1 17 --area_c0 2 --area_c1 17
+  --world_mines 4 --world_objects 8 --world_mines_in_area 1
+  --area_r0 13 --area_r1 16 --area_c0 3 --area_c1 16
   --screenshot viewer_example_good_t30.png --auto_steps 30
 ```
+
+This gives the same image, byte for byte, as replaying the run saved by
+`run_batch` with the same settings and seed (checked on Windows, MSVC).
 
 ## Safety
 
@@ -290,10 +294,10 @@ Work in progress, with no results or negative results so far:
 Two example missions, selected from seeds 1-16 (15 of 16 succeed); true map on
 the left of each image, belief on the right.
 
-| good run (seed 9) | bad run (seed 8) |
+| good run (seed 3) | bad run (seed 10) |
 |---|---|
 | ![Good run at t=30](docs/viewer_example_good_t30.png) | ![Bad run at t=30](docs/viewer_example_bad_t30.png) |
-| ![Good run at t=102, mission complete](docs/viewer_example_good_t102.png) | ![Bad run at t=200](docs/viewer_example_bad_t200.png) |
+| ![Good run at t=139, mission complete](docs/viewer_example_good_t139.png) | ![Bad run at t=200](docs/viewer_example_bad_t200.png) |
 
 Validation on small grids:
 

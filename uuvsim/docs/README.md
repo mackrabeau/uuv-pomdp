@@ -5,14 +5,14 @@ its two small-grid validation tables. Commands run from the repo root.
 
 ## Example missions
 
-Two runs of `dest` on a 20x20 grid: 4 mines inside a 6x16 clearance area and 10
-objects anywhere except home. They were **selected** from seeds 1-16 as
+Two runs of `dest` on a 20x20 grid (`mission` setup, no inspect): 4 mines inside
+a 4x14 clearance area and 8 objects anywhere except home. They were **selected** from seeds 1-16 as
 examples; they are not averages. 15 of the 16 missions succeeded (T = 600).
 
 | figure | run |
 |---|---|
-| `viewer_example_good_t30.png`, `viewer_example_good_t102.png` | good run, seed 9: complete at t = 102 |
-| `viewer_example_bad_t30.png`, `viewer_example_bad_t200.png` | bad run, seed 8: the position estimate is wrong and the mission fails |
+| `viewer_example_good_t30.png`, `viewer_example_good_t139.png` | good run, seed 3: complete at t = 139 |
+| `viewer_example_bad_t30.png`, `viewer_example_bad_t200.png` | bad run, seed 10: the belief stays split between the true position and one column off, no mine is certain enough to declare, and the mission fails |
 
 The `uuv_viz` command is in [the main README](../README.md) (Viewer section).
 Only `--seed`, `--auto_steps` and the output name change.
