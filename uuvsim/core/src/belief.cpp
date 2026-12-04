@@ -18,6 +18,13 @@ inline double cell_H(const double* b, int L) {
     return h;
 }
 
+// binary entropy of P(mine): uncertainty about mine vs not-mine only
+inline double cell_HM(const double* b, int L) {
+    if (L < 2) return 0.0;
+    const double p = std::min(1.0, std::max(0.0, b[1]));
+    return -xlogx(p) - xlogx(1.0 - p);
+}
+
 inline double cell_G(const double* b, int L) {
     double s = 0;
     for (int l = 0; l < L; ++l) s += b[l] * b[l];
@@ -80,6 +87,12 @@ double shannon_cells(const std::vector<double>& cells, int L) {
     return h;
 }
 
+double mine_cells(const std::vector<double>& cells, int L) {
+    double h = 0;
+    for (size_t k = 0; k < cells.size(); k += L) h += cell_HM(&cells[k], L);
+    return h;
+}
+
 double rao_cells(const std::vector<double>& cells, int L) {
     double g = 0;
     for (size_t k = 0; k < cells.size(); k += L) g += cell_G(&cells[k], L);
@@ -89,6 +102,7 @@ double rao_cells(const std::vector<double>& cells, int L) {
 double info_measure(const std::vector<double>& pos, const std::vector<double>& cells, int L, InfoMeasure im) {
     // matches legacy costs.py: H_fact = H(pos) + sum_k H(cell k); Rao on map cells only
     if (im == InfoMeasure::Rao) return rao_cells(cells, L);
+    if (im == InfoMeasure::Mine) return shannon_pos(pos) + mine_cells(cells, L);
     return shannon_pos(pos) + shannon_cells(cells, L);
 }
 
@@ -180,14 +194,17 @@ FactoredBelief::FactoredBelief(const Model& m, const std::vector<double>& pos, c
 void FactoredBelief::init_caches() {
     const int L = m_->L;
     H_.resize(m_->num_cells);
+    M_.resize(m_->num_cells);
     G_.resize(m_->num_cells);
     C_.resize(m_->num_cells);
-    sumH_ = sumG_ = sumC_ = 0;
+    sumH_ = sumM_ = sumG_ = sumC_ = 0;
     for (int k = 0; k < m_->num_cells; ++k) {
         H_[k] = cell_H(&cells_[k * L], L);
+        M_[k] = cell_HM(&cells_[k * L], L);
         G_[k] = cell_G(&cells_[k * L], L);
         C_[k] = cell_clear(*m_, k, &cells_[k * L]);
         sumH_ += H_[k];
+        sumM_ += M_[k];
         sumG_ += G_[k];
         sumC_ += C_[k];
     }
@@ -200,7 +217,7 @@ double FactoredBelief::info(InfoMeasure im) const {
     if (im == InfoMeasure::Rao) return sumG_;
     double h = 0;
     for (int p : support_) h -= xlogx(pos_[p]);
-    return h + sumH_;
+    return h + (im == InfoMeasure::Mine ? sumM_ : sumH_);
 }
 
 double FactoredBelief::potential() const {
@@ -332,12 +349,15 @@ void FactoredBelief::update(int a, const Obs& y, Rng&) {
         }
         for (int l = 0; l < L; ++l) b[l] /= s;
         sumH_ -= H_[k];
+        sumM_ -= M_[k];
         sumG_ -= G_[k];
         sumC_ -= C_[k];
         H_[k] = cell_H(b, L);
+        M_[k] = cell_HM(b, L);
         G_[k] = cell_G(b, L);
         C_[k] = cell_clear(m, k, b);
         sumH_ += H_[k];
+        sumM_ += M_[k];
         sumG_ += G_[k];
         sumC_ += C_[k];
         S.tmark[k] = 0;

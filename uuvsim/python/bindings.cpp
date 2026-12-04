@@ -129,7 +129,8 @@ PYBIND11_MODULE(_core, mod) {
 
     py::enum_<InfoMeasure>(mod, "InfoMeasure")
         .value("Shannon", InfoMeasure::Shannon)
-        .value("Rao", InfoMeasure::Rao);
+        .value("Rao", InfoMeasure::Rao)
+        .value("Mine", InfoMeasure::Mine);
 
     py::class_<Config>(mod, "Config")
         .def(py::init<>())
@@ -243,7 +244,7 @@ PYBIND11_MODULE(_core, mod) {
                                   "abs_regions_k", "abs_ucb_c", "abs_reloc", "abs_commit", "abs_shield_paths", "dest_base",
                                   "abs_inspect_cluster", "abs_reloc_hpos", "inspect", "id_radius", "id_acc"})
                 d[k] = o.attr(k);
-            d["info"] = c.info == InfoMeasure::Rao ? "rao" : "shannon";
+            d["info"] = c.info == InfoMeasure::Rao ? "rao" : c.info == InfoMeasure::Mine ? "mine" : "shannon";
             return d;
         })
         .def("__repr__", [](const Config& c) {

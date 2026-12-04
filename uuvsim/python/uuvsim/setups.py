@@ -75,8 +75,9 @@ def parse_value(v: str):
     low = v.lower()
     if low in ("true", "false"):
         return low == "true"
-    if low in ("shannon", "rao"):
-        return uuvsim.InfoMeasure.Shannon if low == "shannon" else uuvsim.InfoMeasure.Rao
+    if low in ("shannon", "rao", "mine"):
+        return {"shannon": uuvsim.InfoMeasure.Shannon, "rao": uuvsim.InfoMeasure.Rao,
+                "mine": uuvsim.InfoMeasure.Mine}[low]
     return v
 
 

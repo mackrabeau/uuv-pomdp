@@ -8,7 +8,8 @@
 
 namespace uuv {
 
-enum class InfoMeasure { Shannon = 0, Rao = 1 };
+// Mine: H(pos) + sum_k h(P(cell k is a mine)), binary entropy: MLO vs water costs nothing
+enum class InfoMeasure { Shannon = 0, Rao = 1, Mine = 2 };
 
 struct Config {
     // ==== environment (paper Sec. 2-3) ====
@@ -116,7 +117,7 @@ struct Config {
     // qualify, the least risky action is taken.
     double shield_delta = 0.0;
     double beta = 0.98;
-    InfoMeasure info = InfoMeasure::Shannon;  // H_fact or Rao
+    InfoMeasure info = InfoMeasure::Shannon;  // H_fact, Rao or Mine
 
     // ==== episode ====
     int horizon = 200;

@@ -78,7 +78,8 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "info") {
         if (val == "shannon") c.info = InfoMeasure::Shannon;
         else if (val == "rao") c.info = InfoMeasure::Rao;
-        else throw std::invalid_argument("--info must be shannon or rao");
+        else if (val == "mine") c.info = InfoMeasure::Mine;
+        else throw std::invalid_argument("--info must be shannon, rao or mine");
         return true;
     }
     if (key == "horizon") return I(c.horizon);

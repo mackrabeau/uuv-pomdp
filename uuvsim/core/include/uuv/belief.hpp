@@ -119,8 +119,8 @@ private:
 
     const Model* m_;
     std::vector<double> pos_, cells_;
-    std::vector<double> H_, G_, C_;  // per-cell Shannon entropy, Rao term, log P(clear)
-    double sumH_ = 0, sumG_ = 0, sumC_ = 0;
+    std::vector<double> H_, M_, G_, C_;  // per-cell Shannon entropy, P(mine) entropy, Rao term, log P(clear)
+    double sumH_ = 0, sumM_ = 0, sumG_ = 0, sumC_ = 0;
     std::vector<int> support_;
 };
 
