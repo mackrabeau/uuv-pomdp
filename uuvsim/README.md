@@ -256,6 +256,14 @@ Python model has the same option (`POMDPConfig(open_water=True)`).
 
 ## Seabed and depth sensor
 
+> **Work in progress.** The depth sensor is new and its observation model is
+> still being designed (both switches are off by default). Known issue: the
+> particle filter has no recovery step. Once every particle is in the wrong
+> place, it keeps the belief where it is when the sonar edge pattern matches no
+> particle (`fallbacks` in the belief), and strongly contradicting depth
+> readings can hand the whole belief to a few stray particles far from the
+> UUV. A re-seeding step for lost filters is planned.
+
 `seabed=true` gives every episode a seabed (metres per cell): shallow at the
 grid edge (`depth_shore`, the shore), deeper towards the middle
 (`depth_deep`), with random valleys, banks and roughness (`depth_relief`).
