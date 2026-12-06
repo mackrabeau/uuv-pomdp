@@ -271,8 +271,10 @@ observation. The UUV follows the seabed down to its maximum operating depth
 `depth_max` read the same. The channel is `Model::sample_depth` /
 `Model::depth_likelihood`; the filters use it through `Model::pos_likelihood`.
 
+Sparse world, default mission layout:
+
 ```
-uuv_viz --depth_obs 1 [--depth_max 40 --depth_sigma 1 --seabed_seed 7]
+uuv_viz --policy dest --mission 1 --q 0.9,0.05,0.05 --world_mines 4 --world_objects 8 --world_mines_in_area 1 --area_r0 13 --area_r1 16 --area_c0 3 --area_c1 16 --shield_delta 0.02 --lambda_move 0.5 --horizon 600 --depth_obs 1 [--depth_max 40 --depth_sigma 1 --seabed_seed 7]
 ```
 
 The viewer draws the seabed in chart colours (darker = deeper), isobaths,

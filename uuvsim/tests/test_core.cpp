@@ -1250,9 +1250,12 @@ static void test_infinite_grid() {
 
 static void test_seabed() {
     std::printf("seabed and depth sensor\n");
-    Config c;
+    Config c;  // sparse world, default mission layout (never the map drawn from q)
     c.n = 20;
     c.q = {0.9, 0.05, 0.05};
+    c.mission = true;
+    c.area_r0 = 13, c.area_r1 = 16, c.area_c0 = 3, c.area_c1 = 16;
+    c.world_mines = 4, c.world_objects = 8, c.world_mines_in_area = true;
     c.horizon = 30;
     {  // off: no seabed, no depth reading, likelihood factor 1
         Model m(c);
