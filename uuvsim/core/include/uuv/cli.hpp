@@ -40,6 +40,14 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "world_mines") return I(c.world_mines);
     if (key == "world_scale") return I(c.world_scale);
     if (key == "world_mines_in_area") { c.world_mines_in_area = (val == "1" || val == "true"); return true; }
+    if (key == "seabed") { c.seabed = (val == "1" || val == "true"); return true; }
+    if (key == "seabed_seed") { c.seabed_seed = std::stoll(val); return true; }
+    if (key == "depth_shore") return D(c.depth_shore);
+    if (key == "depth_deep") return D(c.depth_deep);
+    if (key == "depth_relief") return D(c.depth_relief);
+    if (key == "depth_obs") { c.depth_obs = (val == "1" || val == "true"); if (c.depth_obs) c.seabed = true; return true; }
+    if (key == "depth_max") return D(c.depth_max);
+    if (key == "depth_sigma") return D(c.depth_sigma);
     if (key == "inspect") { c.inspect = (val == "1" || val == "true"); return true; }
     if (key == "id_radius") return I(c.id_radius);
     if (key == "id_acc") return D(c.id_acc);

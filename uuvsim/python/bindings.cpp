@@ -72,6 +72,7 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["area_hamming"] = col([](const StepRecord& r) { return r.area_hamming; });
     d["area_accuracy"] = col([](const StepRecord& r) { return r.area_accuracy; });
     d["choice"] = col([](const StepRecord& r) { return r.choice; });
+    d["depth"] = col([](const StepRecord& r) { return r.depth; });
     return d;
 }
 
@@ -153,6 +154,14 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("world_objects", &Config::world_objects)
         .def_readwrite("world_mines_in_area", &Config::world_mines_in_area)
         .def_readwrite("world_scale", &Config::world_scale)
+        .def_readwrite("seabed", &Config::seabed)
+        .def_readwrite("seabed_seed", &Config::seabed_seed)
+        .def_readwrite("depth_shore", &Config::depth_shore)
+        .def_readwrite("depth_deep", &Config::depth_deep)
+        .def_readwrite("depth_relief", &Config::depth_relief)
+        .def_readwrite("depth_obs", &Config::depth_obs)
+        .def_readwrite("depth_max", &Config::depth_max)
+        .def_readwrite("depth_sigma", &Config::depth_sigma)
         .def_readwrite("slip", &Config::slip)
         .def_readwrite("eps", &Config::eps)
         .def_readwrite("p0", &Config::p0)
@@ -242,7 +251,9 @@ PYBIND11_MODULE(_core, mod) {
                                   "declare_p", "lambda_clear", "lambda_move", "mission_reward", "dest_horizon", "dest_samples",
                                   "dest_area_targets", "dest_frontier_targets", "dest_sweep", "abs_region", "abs_sims", "abs_scenarios", "abs_depth", "abs_macro_len",
                                   "abs_regions_k", "abs_ucb_c", "abs_reloc", "abs_commit", "abs_shield_paths", "dest_base",
-                                  "abs_inspect_cluster", "abs_reloc_hpos", "inspect", "id_radius", "id_acc"})
+                                  "abs_inspect_cluster", "abs_reloc_hpos", "inspect", "id_radius", "id_acc",
+                                  "seabed", "seabed_seed", "depth_shore", "depth_deep", "depth_relief", "depth_obs",
+                                  "depth_max", "depth_sigma"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : c.info == InfoMeasure::Mine ? "mine" : "shannon";
             return d;
@@ -260,6 +271,14 @@ PYBIND11_MODULE(_core, mod) {
         .def_readonly("L", &Model::L)
         .def_readonly("num_cells", &Model::num_cells)
         .def_readonly("obs_len", &Model::obs_len)
+        .def_property_readonly("seabed", [](const Model& m) {
+            py::array_t<double> a({m.n, m.n});
+            std::fill(a.mutable_data(), a.mutable_data() + m.num_cells, std::nan(""));
+            std::copy(m.seabed().begin(), m.seabed().end(), a.mutable_data());
+            return a;
+        }, "depth in metres per cell (n, n); NaN without cfg.seabed")
+        .def("depth_likelihood", &Model::depth_likelihood, py::arg("pos"), py::arg("reading"),
+             "likelihood of a depth reading at cell pos (up to a constant); 1 without depth_obs")
         .def_property_readonly("actions", [](const Model& m) {
             // enabled actions only (index 9 "inspect" when cfg.inspect)
             std::vector<std::pair<int, int>> v;
@@ -304,12 +323,15 @@ PYBIND11_MODULE(_core, mod) {
              py::arg("model"), py::arg("kind"), py::arg("p0"), py::arg("seed") = 0,
              "kind: 'exact' | 'factored' | 'rbpf'")
         .def("update",
-             [](PyBelief& pb, int a, py::array_t<int8_t, py::array::c_style | py::array::forcecast> y, int pos_hint) {
+             [](PyBelief& pb, int a, py::array_t<int8_t, py::array::c_style | py::array::forcecast> y, int pos_hint,
+                double depth) {
                  Obs o = make_obs(*pb.model, y, pos_hint);
                  o.sensor = pb.model->sensor_of(a);  // the inspect action reads the identification sensor
+                 o.depth = depth;
                  pb.b->update(a, o, pb.rng);
              },
-             py::arg("action"), py::arg("y"), py::arg("pos_hint") = -1)
+             py::arg("action"), py::arg("y"), py::arg("pos_hint") = -1, py::arg("depth") = std::nan(""),
+             "depth: depth reading in metres (cfg.depth_obs), NaN = none")
         .def("pos_marginal", [](const PyBelief& pb) { return grid(pb.b->pos_marginal(), pb.model->n); })
         .def("cell_marginals",
              [](const PyBelief& pb) { return grid(pb.b->cell_marginals(), pb.model->n, pb.model->L); })
@@ -383,6 +405,14 @@ PYBIND11_MODULE(_core, mod) {
                 for (int k = 0; k < e.model().num_cells; ++k) a.mutable_data()[k] = e.model().in_area(k);
                 return a;
             }, "True in the clearance area")
+        .def_property_readonly("seabed", [](const Episode& e) {
+                const Model& m = e.model();
+                py::array_t<double> a({m.n, m.n});
+                std::fill(a.mutable_data(), a.mutable_data() + m.num_cells, std::nan(""));
+                std::copy(m.seabed().begin(), m.seabed().end(), a.mutable_data());
+                return a;
+            }, "this episode's seabed, depth in metres (n, n); NaN without cfg.seabed")
+        .def_property_readonly("seabed_seed", [](const Episode& e) { return e.model().cfg().seabed_seed; })
         .def_property_readonly("done", &Episode::done)
         .def_property_readonly("complete", &Episode::complete)
         .def_property_readonly("t", &Episode::t)

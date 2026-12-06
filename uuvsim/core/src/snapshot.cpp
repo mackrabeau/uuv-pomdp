@@ -15,7 +15,7 @@ namespace {
 
 // Native byte layout (writer and reader are built together, on one machine).
 // The header holds sizeof(StepRecord), so a different build is rejected.
-constexpr char kMagic[8] = {'U', 'U', 'V', 'S', 'N', 'A', 'P', '2'};
+constexpr char kMagic[8] = {'U', 'U', 'V', 'S', 'N', 'A', 'P', '3'};
 static_assert(std::is_trivially_copyable<StepRecord>::value, "StepRecord is saved as raw bytes");
 
 struct Writer {
@@ -82,6 +82,7 @@ template <class S, class Io> void fields(S& s, Io& io) {
     io(s.map), io(s.path), io(s.pos), io(s.cells), io(s.particles), io(s.footprint), io(s.rec);
     io(s.ham_hist), io(s.pos_hist), io(s.cost_hist), io(s.clear_hist);
     io(s.gospa), io(s.pad), io(s.gospa_hist);
+    io(s.seabed), io(s.depth_obs), io(s.depth_max), io(s.depth_hist);
 }
 
 // the viewer indexes with these values, so check them before they are used
@@ -98,6 +99,7 @@ bool consistent(const Snapshot& s) {
     for (int8_t l : s.map)
         if (l < 0 || l >= s.L) return false;
     return s.valid && s.map.size() == nc && s.pos.size() == nc && s.cells.size() == nc * s.L &&
+           (s.seabed.empty() || s.seabed.size() == nc) &&
            cells_ok({s.true_pos}) && cells_ok(s.home) && cells_ok(s.path) && cells_ok(s.footprint);
 }
 
@@ -146,7 +148,12 @@ void capture(const Episode& ep, Snapshot& s) {
     s.pos_hist.clear();
     s.cost_hist.clear();
     s.clear_hist.clear();
+    s.depth_hist.clear();
+    s.seabed = m.seabed();
+    s.depth_obs = m.depth_obs();
+    s.depth_max = m.cfg().depth_max;
     for (const auto& r : ep.log()) {
+        s.depth_hist.push_back((float)r.depth);
         s.ham_hist.push_back((float)r.hamming);
         s.pos_hist.push_back((float)r.msee_pos);
         s.cost_hist.push_back((float)r.disc_cost);

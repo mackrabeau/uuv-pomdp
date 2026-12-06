@@ -32,6 +32,10 @@ struct Snapshot {
     GospaOptions gospa;  // every = 0: not tracked
     CellRect pad;        // area + c cells, what GospaScore::area covers
     std::vector<GospaScore> gospa_hist;
+    std::vector<double> seabed;  // metres per cell; empty without cfg.seabed
+    bool depth_obs = false;
+    double depth_max = 0;
+    std::vector<float> depth_hist;  // depth reading per step (NaN = none)
 };
 
 void capture(const Episode& ep, Snapshot& s);

@@ -19,6 +19,8 @@
 //   map error graphs (missions): expected GOSPA, --gospa_c 2 (cut-off and padding around
 //   the area, in cells), --gospa_scale 1, --gospa_every 1 (steps, 0 = Hamming graph)
 //   font: --font path/to/font.ttf (default: Segoe UI / Arial / DejaVu Sans)
+//   seabed (chart colours, isobaths): --seabed 1; with the depth sensor: --depth_obs 1
+//           [--depth_max 40 --depth_sigma 1 --seabed_seed 7]
 //
 // Keys: SPACE play/pause   RIGHT step   R restart   N new map   P policy
 //       F filter   K known-position   M belief view   T truth overlay
@@ -270,11 +272,64 @@ struct GridView {
     float size() const { return cell * n; }
 };
 
-void grid_lines(const GridView& g) {
+void grid_lines(const GridView& g, Color c = kGridLine) {
     const float w = std::max(0.5f, g.cell * 0.03f);
     for (int i = 1; i < g.n; ++i) {
-        DrawLineEx({g.x + i * g.cell, g.y}, {g.x + i * g.cell, g.y + g.size()}, w, kGridLine);
-        DrawLineEx({g.x, g.y + i * g.cell}, {g.x + g.size(), g.y + i * g.cell}, w, kGridLine);
+        DrawLineEx({g.x + i * g.cell, g.y}, {g.x + i * g.cell, g.y + g.size()}, w, c);
+        DrawLineEx({g.x, g.y + i * g.cell}, {g.x + g.size(), g.y + i * g.cell}, w, c);
+    }
+}
+
+// ---------------------------------------------------------------- seabed
+// Chart-style: pale shallows, darker with depth; isobaths every `step` metres;
+// a bold white line where the seabed passes the UUV's maximum depth.
+const Color kHalo = {255, 255, 255, 235};
+
+Color depth_color(double d, double scale) {
+    const Color a = {228, 243, 247, 255}, b = {120, 172, 208, 255}, c = {28, 58, 104, 255};
+    const float t = std::clamp(scale > 0 ? (float)(d / scale) : 0.0f, 0.0f, 1.0f);
+    return t < 0.5f ? lerp(a, b, t * 2) : lerp(b, c, (t - 0.5f) * 2);
+}
+double depth_scale(const Snapshot& s) {
+    double m = 1;
+    for (double d : s.seabed) m = std::max(m, d);
+    return m;
+}
+double isobath_step(double scale) { return scale > 150 ? 20 : scale > 25 ? 10 : 5; }
+
+void draw_seabed(const Snapshot& s, const GridView& g) {
+    const double scale = depth_scale(s), step = isobath_step(scale);
+    const int n = s.n;
+    for (int k = 0; k < n * n; ++k) DrawRectangleRec(g.rect(k), depth_color(s.seabed[k], scale));
+    grid_lines(g, ColorAlpha(kHalo, 0.16f));
+    // edges between cells in different bands, for the isobaths (pass 0) and the max depth (pass 1)
+    const float wi = std::max(0.8f, g.cell * 0.045f), wm = std::max(1.6f, g.cell * 0.11f);
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 1 && !s.depth_obs) break;
+        auto band = [&](double d) { return pass == 0 ? std::floor(d / step) : double(d >= s.depth_max); };
+        const Color c = pass == 0 ? Color{14, 34, 64, 110} : kHalo;
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) {
+                const double b = band(s.seabed[i * n + j]);
+                const float x1 = g.x + (j + 1) * g.cell, y1 = g.y + (i + 1) * g.cell;
+                if (j + 1 < n && band(s.seabed[i * n + j + 1]) != b)
+                    DrawLineEx({x1, y1 - g.cell}, {x1, y1}, pass ? wm : wi, c);
+                if (i + 1 < n && band(s.seabed[(i + 1) * n + j]) != b)
+                    DrawLineEx({x1 - g.cell, y1}, {x1, y1}, pass ? wm : wi, c);
+            }
+    }
+    // soundings (depth in whole metres) on a sparse lattice, where nothing else is drawn
+    if (g.cell >= 22) {
+        const float fs = g.cell * 0.34f;
+        for (int i = 1; i < n; i += 3)
+            for (int j = 1; j < n; j += 3) {
+                const int k = i * n + j;
+                if (!s.map.empty() && s.map[k] != 0) continue;
+                const std::string t = std::to_string((int)std::lround(s.seabed[k]));
+                const Vector2 c = g.center(k);
+                const bool dark = s.seabed[k] / scale > 0.55;
+                text(t, c.x - text_w(t, fs) / 2, c.y - fs / 2, fs, dark ? ColorAlpha(kHalo, 0.8f) : ColorAlpha(kInk, 0.55f));
+            }
     }
 }
 
@@ -282,12 +337,12 @@ void frame(const GridView& g) { DrawRectangleLinesEx({g.x, g.y, g.size(), g.size
 
 void draw_mine(Vector2 c, float cell) { DrawCircleV(c, cell * 0.30f, kMine); }
 
-void draw_object(Vector2 c, float cell) {
+void draw_object(Vector2 c, float cell, Color col = kObject) {
     const float h = cell * 0.26f;
-    DrawRectangleRec({c.x - h, c.y - h, 2 * h, 2 * h}, kObject);
+    DrawRectangleRec({c.x - h, c.y - h, 2 * h, 2 * h}, col);
 }
 
-void draw_uuv(Vector2 c, float cell, int di, int dj) {
+void draw_uuv(Vector2 c, float cell, int di, int dj, Color col = kUUV) {
     // heading from the last move; (di, dj) = (row, col), so screen = (dj, di). Default: east.
     float ang = 0;
     if (di != 0 || dj != 0) ang = atan2f((float)di, (float)dj);
@@ -296,10 +351,10 @@ void draw_uuv(Vector2 c, float cell, int di, int dj) {
     const float L = cell * 0.40f, Wd = cell * 0.26f;
     const Vector2 tip = P(L, 0), l = P(-L * 0.75f, -Wd), r = P(-L * 0.75f, Wd), notch = P(-L * 0.35f, 0);
     // raylib wants counter-clockwise vertices
-    DrawTriangle(tip, l, notch, kUUV);
-    DrawTriangle(tip, notch, r, kUUV);
-    DrawTriangle(tip, notch, l, kUUV);
-    DrawTriangle(tip, r, notch, kUUV);
+    DrawTriangle(tip, l, notch, col);
+    DrawTriangle(tip, notch, r, col);
+    DrawTriangle(tip, notch, l, col);
+    DrawTriangle(tip, r, notch, col);
 }
 
 // Outline of a cell set (edges between member and non-member cells).
@@ -339,7 +394,7 @@ void mission_overlay(const Snapshot& s, const GridView& g, bool pad) {
     if (s.ar1 >= s.ar0 && s.ac1 >= s.ac0) {
         const Rectangle r = {g.x + s.ac0 * g.cell, g.y + s.ar0 * g.cell, (s.ac1 - s.ac0 + 1) * g.cell,
                              (s.ar1 - s.ar0 + 1) * g.cell};
-        dashed_rect(r, w, g.cell * 0.35f, kArea);
+        dashed_rect(r, w, g.cell * 0.35f, s.seabed.empty() ? kArea : kHalo);
         if (pad && !s.gospa_hist.empty()) {  // area + c cells: what the second GOSPA graph covers
             const uuv::CellRect& p = s.pad;
             dashed_rect({g.x + p.c0 * g.cell, g.y + p.r0 * g.cell, (p.c1 - p.c0 + 1) * g.cell,
@@ -350,20 +405,34 @@ void mission_overlay(const Snapshot& s, const GridView& g, bool pad) {
 }
 
 void draw_true_map(const Snapshot& s, const GridView& g, bool trail, bool pad) {
-    DrawRectangleRec({g.x, g.y, g.size(), g.size()}, kWater);
-    for (int k : s.footprint) DrawRectangleRec(g.rect(k), ColorAlpha(kSensor, 0.10f));
-    grid_lines(g);
+    const bool sea = !s.seabed.empty();
+    if (sea) {
+        draw_seabed(s, g);
+        for (int k : s.footprint) DrawRectangleRec(g.rect(k), ColorAlpha(kHalo, 0.16f));
+    } else {
+        DrawRectangleRec({g.x, g.y, g.size(), g.size()}, kWater);
+        for (int k : s.footprint) DrawRectangleRec(g.rect(k), ColorAlpha(kSensor, 0.10f));
+        grid_lines(g);
+    }
     if (!s.footprint.empty()) set_outline(s.footprint, g, std::max(1.0f, g.cell * 0.05f), ColorAlpha(kSensor, 0.85f));
     mission_overlay(s, g, pad);
     for (int k = 0; k < s.n * s.n; ++k) {
-        if (s.map[k] == 1) draw_mine(g.center(k), g.cell);
-        if (s.map[k] == 2) draw_object(g.center(k), g.cell);
+        if (s.map[k] == 1) {
+            if (sea) DrawCircleV(g.center(k), g.cell * 0.36f, kHalo);
+            draw_mine(g.center(k), g.cell);
+        }
+        if (s.map[k] == 2) {
+            if (sea) draw_object(g.center(k), g.cell * 1.25f, kHalo);
+            draw_object(g.center(k), g.cell);
+        }
     }
     if (trail && s.path.size() > 1) {
         const float w = std::max(1.0f, g.cell * 0.06f);
         for (size_t i = 1; i < s.path.size(); ++i)
-            if (s.path[i] != s.path[i - 1])
-                DrawLineEx(g.center(s.path[i - 1]), g.center(s.path[i]), w, ColorAlpha(kUUV, 0.35f));
+            if (s.path[i] != s.path[i - 1]) {
+                if (sea) DrawLineEx(g.center(s.path[i - 1]), g.center(s.path[i]), w * 2.2f, ColorAlpha(kHalo, 0.45f));
+                DrawLineEx(g.center(s.path[i - 1]), g.center(s.path[i]), w, ColorAlpha(kUUV, sea ? 0.6f : 0.35f));
+            }
     }
     int di = 0, dj = 0;
     for (size_t i = s.path.size(); i > 1; --i) {  // heading of the last actual move
@@ -374,6 +443,7 @@ void draw_true_map(const Snapshot& s, const GridView& g, bool trail, bool pad) {
             break;
         }
     }
+    if (sea) draw_uuv(g.center(s.true_pos), g.cell * 1.3f, di, dj, kHalo);
     draw_uuv(g.center(s.true_pos), g.cell, di, dj);
     frame(g);
 }
@@ -511,6 +581,34 @@ void legend_true(const Snapshot& s, float x, float y, float fs) {
     }
 }
 
+// second legend row (seabed only): depth scale, isobath step, max depth line
+void legend_seabed(const Snapshot& s, float x, float y, float fs) {
+    if (s.seabed.empty()) return;
+    const double scale = depth_scale(s);
+    const float w = fs * 9, steps = 48;
+    for (int i = 0; i < steps; ++i)
+        DrawRectangleRec({x + w * i / steps, y + fs * 0.1f, w / steps + 0.5f, fs * 0.9f},
+                         depth_color(scale * (i + 0.5) / steps, scale));
+    DrawRectangleLinesEx({x, y + fs * 0.1f, w, fs * 0.9f}, 1, kRule);
+    text("0", x, y + fs * 1.15f, fs * 0.85f, kInk3);
+    text_r(std::to_string((int)std::lround(scale)) + " m", x + w, y + fs * 1.15f, fs * 0.85f, kInk3);
+    x += w + fs * 1.3f;
+    {
+        const std::string t = "isobaths every " + std::to_string((int)isobath_step(scale)) + " m";
+        DrawRectangleRec({x, y + fs * 0.05f, fs, fs}, depth_color(scale * 0.5, scale));
+        DrawLineEx({x + fs * 0.5f, y + fs * 0.05f}, {x + fs * 0.5f, y + fs * 1.05f}, 1.2f, {14, 34, 64, 200});
+        text(t, x + fs * 1.45f, y, fs, kInk2);
+        x += fs * 1.45f + text_w(t, fs) + fs * 1.3f;
+    }
+    if (s.depth_obs) {
+        // white bar on a dark swatch, as on the map
+        const float b = fs;
+        DrawRectangleRec({x, y + fs * 0.05f, b, b}, depth_color(scale, scale));
+        DrawRectangleRec({x + b * 0.42f, y + fs * 0.05f, b * 0.16f, b}, kHalo);
+        text("max depth " + std::to_string((int)std::lround(s.depth_max)) + " m", x + b + fs * 0.45f, y, fs, kInk2);
+    }
+}
+
 void legend_belief(const Snapshot& s, Mode mode, bool truth, float x, float y, float fs, float w) {
     (void)s;
     if (mode == kMixture) {
@@ -617,7 +715,7 @@ int main(int argc, char** argv) {
     const std::vector<std::string> filters = {"rbpf", "factored"};
 
     // figure layout (logical units): two square maps side by side + legends + caption
-    const float fpad = 16, ftitle = 30, flegend = 30, fcap = 26;
+    const float fpad = 16, ftitle = 30, flegend = sh.cfg.seabed ? 58 : 30, fcap = 26;
     const float fgrid = (fig_width - 3 * fpad) / 2;
     const float fig_height = fpad + ftitle + fgrid + 10 + flegend + (show_caption ? fcap : 0) + fpad;
 
@@ -739,6 +837,7 @@ int main(int argc, char** argv) {
             draw_belief(s, gb, mode, truth, false);
             const float ly = gt.y + fgrid + 10;
             legend_true(s, gt.x, ly, ls);
+            legend_seabed(s, gt.x, ly + ls * 1.9f, ls);
             legend_belief(s, mode, truth, gb.x, ly, ls, fgrid);
             if (show_caption) text(caption(s), gt.x, ly + flegend, 13, kInk3);
         } else {
@@ -757,6 +856,7 @@ int main(int argc, char** argv) {
             draw_belief(s, gb, mode, truth, true);
             const float ly = gt.y + gridw + 12;
             legend_true(s, gt.x, ly, 13);
+            legend_seabed(s, gt.x, ly + 13 * 1.9f, 13);
             legend_belief(s, mode, truth, gb.x, ly, 13, gridw);
 
             // side panel: a plain column separated by a rule
@@ -789,6 +889,11 @@ int main(int argc, char** argv) {
             kv("steps on  mine / object", fmt("%d / %d", s.rec.mine_occupancy, s.rec.obj_occupancy));
             kv("near  mine / object", fmt("%d / %d", s.rec.mine_exposure, s.rec.obj_exposure));
             kv("P(mine) of last move", fmt("%.4f", s.rec.p_strike));
+            if (!s.seabed.empty()) {
+                const double sb = s.seabed[s.true_pos];
+                kv("seabed / UUV depth", fmt("%.1f / %.1f m", sb, s.depth_obs ? std::min(sb, s.depth_max) : sb));
+                if (s.depth_obs) kv("depth reading", std::isnan(s.rec.depth) ? "-" : fmt("%.1f m (max %.0f)", s.rec.depth, s.depth_max));
+            }
             kv("plan time", fmt("%.1f ms", s.rec.plan_ms));
             if (watch) {
                 kv("last update", fmt("%.0f s ago", std::max(0.0, watch_age)));

@@ -32,6 +32,7 @@ int main(int argc, char** argv) {
     auto logs = uuv::run_batch(c, filter, policy, seeds, ep_threads);
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     double plan = 0, filt = 0, ham = 0, acc = 0, msee = 0, mine = 0, cost = 0, strikes = 0;
+    int done = 0;
     for (const auto& log : logs) {
         for (const auto& r : log) {
             plan += r.plan_ms;
@@ -43,11 +44,14 @@ int main(int argc, char** argv) {
         mine += log.back().mine_exposure;
         strikes += log.back().mine_strikes;
         cost += log.back().disc_cost;
+        done += log.back().complete;
     }
     const double E = episodes, steps = E * c.horizon;
     std::printf("%-9s %-8s n=%d r=%d T=%d E=%d  %.1fs | plan %.1f ms/step filter %.2f ms/step | "
-                "hamming %.1f acc %.3f msee_pos %.3f mine_exp %.1f strikes %.2f disc_cost %.1f\n",
+                "hamming %.1f acc %.3f msee_pos %.3f mine_exp %.1f strikes %.2f disc_cost %.1f",
                 policy.c_str(), filter.c_str(), c.n, c.r, c.horizon, episodes, s, plan / steps, filt / steps,
                 ham / E, acc / E, msee / E, mine / E, strikes / E, cost / E);
+    if (c.mission) std::printf(" success %d/%d", done, episodes);
+    std::printf("\n");
     return 0;
 }

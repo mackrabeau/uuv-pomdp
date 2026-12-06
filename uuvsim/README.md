@@ -254,6 +254,32 @@ as label 0 through ρ. Use it for toy-grid experiments (`compare_exact_vi.py`
 uses it by default; `compare_filters.py --boundary water --n 3`). The legacy
 Python model has the same option (`POMDPConfig(open_water=True)`).
 
+## Seabed and depth sensor
+
+`seabed=true` gives every episode a seabed (metres per cell): shallow at the
+grid edge (`depth_shore`, the shore), deeper towards the middle
+(`depth_deep`), with random valleys, banks and roughness (`depth_relief`).
+It is drawn from its own seed stream (`seabed_seed`, derived from the episode
+seed when < 0), so a seed's mines, objects and sonar noise don't change. The
+field is continuous over the unit square, so the same seed gives the same
+seabed on a finer grid. The agent knows the seabed (a chart).
+
+`depth_obs=true` adds a depth reading at the UUV's own cell to every
+observation. The UUV follows the seabed down to its maximum operating depth
+`depth_max` and stays there over deeper water, so the reading is
+`min(seabed, depth_max) + N(0, depth_sigma²)`: all cells deeper than
+`depth_max` read the same. The channel is `Model::sample_depth` /
+`Model::depth_likelihood`; the filters use it through `Model::pos_likelihood`.
+
+```
+uuv_viz --depth_obs 1 [--depth_max 40 --depth_sigma 1 --seabed_seed 7]
+```
+
+The viewer draws the seabed in chart colours (darker = deeper), isobaths,
+soundings and, with `depth_obs`, a white line where the seabed passes
+`depth_max`. Python: `Episode.seabed`, `Model.seabed`, the `depth` column of
+the log, `Belief.update(..., depth=...)`.
+
 ## Python planners on arbitrary beliefs
 
 ```python

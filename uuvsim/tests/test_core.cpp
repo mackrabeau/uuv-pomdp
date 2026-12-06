@@ -1248,7 +1248,118 @@ static void test_infinite_grid() {
     guarded("T8 large r smoke", test_inf_large_r);
 }
 
+static void test_seabed() {
+    std::printf("seabed and depth sensor\n");
+    Config c;
+    c.n = 20;
+    c.q = {0.9, 0.05, 0.05};
+    c.horizon = 30;
+    {  // off: no seabed, no depth reading, likelihood factor 1
+        Model m(c);
+        Rng r(1);
+        std::vector<int8_t> map(m.num_cells, 0);
+        CHECK(m.seabed().empty(), "seabed present without cfg.seabed");
+        CHECK(std::isnan(m.sample_observation(map, 0, r).depth), "depth reading without depth_obs");
+        CHECK(m.depth_likelihood(0, 12.0) == 1.0, "depth likelihood != 1 without depth_obs");
+    }
+    c.seabed = true;
+    const double span = c.depth_deep - c.depth_shore;
+    {  // per-seed seabed: deterministic, differs between seeds, explicit seed wins
+        Episode a(c, "factored", "random", 3), b(c, "factored", "random", 3), d(c, "factored", "random", 4);
+        CHECK(a.model().seabed() == b.model().seabed(), "same seed, different seabed");
+        CHECK(a.model().seabed() != d.model().seabed(), "different seeds, same seabed");
+        CHECK(a.model().cfg().seabed_seed >= 0, "seabed_seed not derived");
+        Config e = c;
+        e.seabed_seed = a.model().cfg().seabed_seed;
+        Episode f(e, "factored", "random", 99);
+        CHECK(f.model().seabed() == a.model().seabed(), "explicit seabed_seed ignored");
+        Config off = c;
+        off.seabed = false;
+        Episode g(off, "factored", "random", 3);
+        CHECK(g.true_map() == a.true_map(), "the seabed changed the mine map");
+    }
+    for (uint64_t s = 1; s <= 8; ++s) {  // shape: shallow shore, deep middle, not just a function of edge distance
+        const auto d = Model::make_seabed(c, s);
+        double edge = 0, mid = 0, lo = 1e9;
+        int ne = 0, nm = 0;
+        std::vector<double> ring;  // cells at edge distance 4
+        for (int i = 0; i < c.n; ++i)
+            for (int j = 0; j < c.n; ++j) {
+                const int e = std::min(std::min(i, j), std::min(c.n - 1 - i, c.n - 1 - j));
+                const double v = d[i * c.n + j];
+                lo = std::min(lo, v);
+                if (e == 0) edge += v, ++ne;
+                if (e >= 7) mid += v, ++nm;
+                if (e == 4) ring.push_back(v);
+            }
+        edge /= ne, mid /= nm;
+        double rm = 0, rv = 0;
+        for (double v : ring) rm += v;
+        rm /= ring.size();
+        for (double v : ring) rv += (v - rm) * (v - rm);
+        const double rsd = std::sqrt(rv / ring.size());
+        CHECK(mid > edge + 0.4 * span, "seed %llu: middle %.1f m not deeper than shore %.1f m", (unsigned long long)s, mid, edge);
+        CHECK(lo >= 0.5 * c.depth_shore - 1e-12, "seed %llu: depth %.2f below the floor", (unsigned long long)s, lo);
+        CHECK(rsd > 0.03 * span, "seed %llu: depth along a ring too uniform (sd %.2f m)", (unsigned long long)s, rsd);
+    }
+    {  // the same field on a 2x finer grid: each coarse cell ~ the mean of its 4 fine cells
+        Config f = c;
+        f.n = 40;
+        const auto a = Model::make_seabed(c, 5), b = Model::make_seabed(f, 5);
+        double err = 0;
+        for (int i = 0; i < c.n; ++i)
+            for (int j = 0; j < c.n; ++j) {
+                double m = 0;
+                for (int di = 0; di < 2; ++di)
+                    for (int dj = 0; dj < 2; ++dj) m += b[(2 * i + di) * f.n + 2 * j + dj] / 4;
+                err += std::abs(m - a[i * c.n + j]);
+            }
+        err /= c.n * c.n;
+        CHECK(err < 0.03 * span, "finer grid gives another seabed (mean diff %.2f m)", err);
+    }
+    c.depth_obs = true;
+    {  // depth channel: sonar draws unchanged, reading centred on min(seabed, depth_max)
+        Config off = c;
+        off.depth_obs = false;
+        Model m(c), m0(off);
+        std::vector<int8_t> map(m.num_cells, 0);
+        map[45] = 1;
+        Rng r1(7), r2(7);
+        const Obs y = m.sample_observation(map, 44, r1), y0 = m0.sample_observation(map, 44, r2);
+        CHECK(y.y == y0.y, "depth_obs changed the sonar readings");
+        CHECK(!std::isnan(y.depth), "no depth reading with depth_obs");
+        int deep = -1, shallow = -1;
+        for (int k = 0; k < m.num_cells; ++k) {
+            if (m.seabed()[k] > c.depth_max + 3 && deep < 0) deep = k;
+            if (m.seabed()[k] < c.depth_max - 15 && shallow < 0) shallow = k;
+        }
+        CHECK(deep >= 0 && shallow >= 0, "seabed has no cells beyond / well above depth_max");
+        if (deep >= 0 && shallow >= 0) {
+            Rng r(3);
+            double md = 0, ms = 0;
+            const int N = 4000;
+            for (int i = 0; i < N; ++i) md += m.sample_depth(deep, r) / N, ms += m.sample_depth(shallow, r) / N;
+            CHECK(std::abs(md - c.depth_max) < 0.1, "deep cell reads %.2f, not depth_max %.1f", md, c.depth_max);
+            CHECK(std::abs(ms - m.seabed()[shallow]) < 0.1, "shallow cell reads %.2f, seabed %.2f", ms, m.seabed()[shallow]);
+            CHECK(m.depth_likelihood(shallow, m.seabed()[shallow]) > 1e3 * m.depth_likelihood(deep, m.seabed()[shallow]),
+                  "depth reading doesn't separate a shallow from a deep cell");
+        }
+    }
+    {  // episodes run with the depth reading, for both filters
+        for (const char* fil : {"rbpf", "factored"}) {
+            Config e = c;
+            e.particles = 64;
+            Episode ep(e, fil, "random", 2);
+            ep.run();
+            bool ok = true;
+            for (const auto& rec : ep.log()) ok = ok && std::isfinite(rec.msee_pos) && !std::isnan(rec.depth);
+            CHECK(ok, "%s: NaN in the log with depth_obs", fil);
+        }
+    }
+}
+
 int main() {
+    test_seabed();
     test_model();
     test_known_position_agreement();
     test_inspect();

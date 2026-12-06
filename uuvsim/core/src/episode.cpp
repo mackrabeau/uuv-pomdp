@@ -17,12 +17,18 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-enum Stream : uint64_t { kMap = 1, kEnv = 2, kFilter = 3, kPolicy = 4, kInitScan = 5 };
+enum Stream : uint64_t { kMap = 1, kEnv = 2, kFilter = 3, kPolicy = 4, kInitScan = 5, kSeabed = 6 };
+
+// seabed_seed < 0: one seabed per episode seed, from its own stream
+Config with_seabed_seed(Config c, uint64_t seed) {
+    if (c.seabed && c.seabed_seed < 0) c.seabed_seed = (long long)(hash_seed(seed, kSeabed) >> 1);
+    return c;
+}
 
 }  // namespace
 
 Episode::Episode(const Config& cfg, const std::string& filter, const std::string& policy, uint64_t seed)
-    : model_(cfg),
+    : model_(with_seabed_seed(cfg, seed)),
       seed_(seed),
       filter_rng_(hash_seed(seed, kFilter)),
       policy_rng_(hash_seed(seed, kPolicy)) {
@@ -130,6 +136,7 @@ void Episode::record(int action, double c_safe, double c_exp, double c_clear, do
     r.t = t_;
     r.action = action;
     r.true_pos = pos_;
+    r.depth = last_obs_.depth;
 
     double ham = 0, correct = 0;
     for (int k = 0; k < m.num_cells; ++k) {

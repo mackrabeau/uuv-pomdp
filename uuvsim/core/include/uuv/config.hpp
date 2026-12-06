@@ -94,6 +94,29 @@ struct Config {
     // with the blocks. Only changes the true map, not the agent's model.
     int world_scale = 1;
 
+    // ==== seabed (bathymetry) and the depth sensor ====
+    // seabed=true gives every episode a seabed: a depth in metres per cell,
+    // shallow along the grid edges (the shore) and deeper towards the middle,
+    // with random valleys, banks and roughness (Model::make_seabed). It is a
+    // continuous field over the unit square sampled at the cell centres, so the
+    // same seabed_seed gives the same seabed on a finer grid. seabed_seed < 0:
+    // Episode derives it from the episode seed (own stream: the mines, objects
+    // and sonar noise of a seed don't change). The agent knows the seabed (a chart).
+    bool seabed = false;
+    long long seabed_seed = -1;
+    double depth_shore = 5.0;    // metres at the grid edge
+    double depth_deep = 60.0;    // metres in the middle (before valleys and noise)
+    double depth_relief = 0.35;  // size of valleys, banks and noise, as a fraction of depth_deep - depth_shore
+    // depth_obs=true (needs seabed): every observation also carries a depth
+    // reading at the UUV's own cell. The UUV follows the seabed down to
+    // depth_max, its maximum operating depth; over deeper water it stays at
+    // depth_max, so every deeper cell reads the same. The reading is
+    // min(seabed, depth_max) + N(0, depth_sigma^2) (Model::sample_depth /
+    // Model::depth_likelihood: change the channel there).
+    bool depth_obs = false;
+    double depth_max = 40.0;
+    double depth_sigma = 1.0;
+
     // ==== stage cost (paper eq. 21) ====
     double d_min = 1.0;
     double lambda_exp = 5.0;

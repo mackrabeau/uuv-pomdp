@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "uuv/config.hpp"
@@ -40,6 +41,7 @@ struct Obs {
     ObsMask mask;           // bit o set iff offset o produced a reading
     int pos_hint = -1;      // true position (known_position mode only)
     int sensor = 0;         // 0 survey sonar, 1 identification sensor (inspect)
+    double depth = std::numeric_limits<double>::quiet_NaN();  // depth reading (metres); NaN = none
 };
 
 class Model {
@@ -127,6 +129,22 @@ public:
     // models it: rho(. | water) under "water", sum_l q(l) rho(. | l) under "unknown"
     const double* outside_obs_dist(int off) const;
 
+    // ---- seabed and depth sensor (cfg.seabed / cfg.depth_obs) ----
+    // depth in metres per cell (num_cells), empty without cfg.seabed
+    const std::vector<double>& seabed() const { return seabed_; }
+    bool depth_obs() const { return cfg_.depth_obs; }
+    // depth the UUV travels at over cell k: the seabed, at most depth_max
+    double travel_depth(int k) const { return seabed_[k] < cfg_.depth_max ? seabed_[k] : cfg_.depth_max; }
+    // the depth channel: a reading at cell pos, and its likelihood (up to a
+    // constant factor, which the filters normalise away). 1 if y has no reading.
+    double sample_depth(int pos, Rng& rng) const;
+    double depth_likelihood(int pos, double reading) const;
+    // every factor of P(y | position) that doesn't depend on the map:
+    // outside_likelihood * depth_likelihood
+    double pos_likelihood(int pos, const Obs& y) const { return outside_likelihood(pos, y) * depth_likelihood(pos, y.depth); }
+    // the seabed field for seed s on an n x n grid (cell centres of the unit square)
+    static std::vector<double> make_seabed(const Config& c, uint64_t s);
+
     // rho_delta(obs | true) for offset index `off`
     double rho(int off, int true_l, int obs_l) const { return rho_[(off * L + true_l) * L + obs_l]; }
     const double* rho_row(int off, int true_l) const { return &rho_[(off * L + true_l) * L]; }
@@ -187,6 +205,7 @@ private:
     std::vector<int> no_outside_;
     std::vector<std::vector<int>> prox_;
     std::vector<double> lambda_, strike_;
+    std::vector<double> seabed_;
 };
 
 }  // namespace uuv

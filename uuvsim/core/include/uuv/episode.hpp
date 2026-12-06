@@ -19,6 +19,7 @@ struct StepRecord {
     int t = 0;
     int action = -1;          // action taken at t-1 -> t (-1 at t=0)
     int true_pos = 0;
+    double depth = 0;         // depth reading at this step (metres); NaN without depth_obs
     // boundary = "unknown": min over the true position and every position with
     // belief mass of (edge_distance - r). < 0: the window edge was within sensor
     // range, so the run is no longer exact Z^2. Large positive under other boundaries

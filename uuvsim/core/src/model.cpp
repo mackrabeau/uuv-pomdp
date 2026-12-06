@@ -120,6 +120,15 @@ void Config::validate() const {
         if (world_mines_in_area && world_mines > (r1 - r0 + 1) * (c1 - c0 + 1))
             throw std::invalid_argument("world_mines_in_area: more mines than area cells");
     }
+    if (seabed) {
+        if (depth_shore <= 0 || depth_deep < depth_shore)
+            throw std::invalid_argument("seabed needs 0 < depth_shore <= depth_deep");
+        if (depth_relief < 0) throw std::invalid_argument("depth_relief must be >= 0");
+    }
+    if (depth_obs) {
+        if (!seabed) throw std::invalid_argument("depth_obs needs seabed");
+        if (depth_max <= 0 || depth_sigma <= 0) throw std::invalid_argument("depth_max and depth_sigma must be > 0");
+    }
     if (world_scale < 1) throw std::invalid_argument("world_scale must be >= 1");
     if (world_scale > 1) {
         if (world_mines < 0 && world_objects < 0)
@@ -280,6 +289,8 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
     strike_.assign(L, 0.0);
     if (L > 1) strike_[1] = cfg_.strike_mine;
     if (L > 2) strike_[2] = cfg_.strike_obj;
+
+    if (cfg_.seabed) seabed_ = make_seabed(cfg_, cfg_.seabed_seed < 0 ? 0 : (uint64_t)cfg_.seabed_seed);
 }
 
 int Model::action_index(int di, int dj) const {
@@ -444,7 +455,108 @@ Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng,
         for (int off : outside(pos, sensor)) o.y[off] = (int8_t)rng.categorical(rho_row(off, 0), L);
     }
     if (cfg_.known_position) o.pos_hint = pos;
+    if (cfg_.depth_obs) o.depth = sample_depth(pos, rng);  // after the sonar: its draws don't change
     return o;
+}
+
+// ---------------------------------------------------------------- seabed
+
+namespace {
+double lattice(uint64_t s, int64_t i, int64_t j) {  // in [-1, 1)
+    return 2.0 * hash_uniform(hash_seed(hash_seed(s, (uint64_t)i), (uint64_t)j)) - 1.0;
+}
+// smooth value noise in [-1, 1], unit lattice spacing
+double value_noise(uint64_t s, double x, double y) {
+    const double fx = std::floor(x), fy = std::floor(y);
+    const int64_t i = (int64_t)fx, j = (int64_t)fy;
+    double tx = x - fx, ty = y - fy;
+    tx = tx * tx * (3 - 2 * tx);
+    ty = ty * ty * (3 - 2 * ty);
+    const double a = lattice(s, i, j), b = lattice(s, i + 1, j), c = lattice(s, i, j + 1), d = lattice(s, i + 1, j + 1);
+    return (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty;
+}
+// fractal noise in about [-1, 1]: `oct` octaves from frequency f
+double fbm(uint64_t s, double x, double y, double f, int oct) {
+    double v = 0, amp = 1, norm = 0;
+    for (int o = 0; o < oct; ++o, f *= 2, amp *= 0.5) {
+        v += amp * value_noise(hash_seed(s, (uint64_t)o), x * f, y * f);
+        norm += amp;
+    }
+    return v / norm;
+}
+double seg_dist(double x, double y, double ax, double ay, double bx, double by) {
+    const double vx = bx - ax, vy = by - ay, wx = x - ax, wy = y - ay;
+    double t = (vx * wx + vy * wy) / (vx * vx + vy * vy);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const double dx = wx - t * vx, dy = wy - t * vy;
+    return std::sqrt(dx * dx + dy * dy);
+}
+}  // namespace
+
+std::vector<double> Model::make_seabed(const Config& c, uint64_t s) {
+    // Coordinates: x = column, y = row, both in [0, 1] (cell centres), so the
+    // field doesn't depend on n. Shore = the grid edge.
+    Rng rng(hash_seed(s, 0x5eabed));
+    const double span = c.depth_deep - c.depth_shore, rel = c.depth_relief;
+    struct Valley { double ax, ay, bx, by, w, a; };
+    struct Bank { double x, y, w, a; };
+    std::vector<Valley> valleys;
+    std::vector<Bank> banks;
+    // valleys: from near the shore towards the middle (old river beds, scour channels)
+    const int nv = 2 + rng.below(2);
+    for (int v = 0; v < nv; ++v) {
+        const double side = rng.uniform() * 4, along = 0.15 + 0.7 * rng.uniform(), in = 0.05 + 0.1 * rng.uniform();
+        double ax, ay;
+        if (side < 1) ax = along, ay = in;
+        else if (side < 2) ax = along, ay = 1 - in;
+        else if (side < 3) ax = in, ay = along;
+        else ax = 1 - in, ay = along;
+        const double bx = 0.3 + 0.4 * rng.uniform(), by = 0.3 + 0.4 * rng.uniform();
+        valleys.push_back({ax, ay, bx, by, 0.04 + 0.05 * rng.uniform(), rel * (1.0 + 1.0 * rng.uniform())});
+    }
+    // banks: shallow patches (sand banks, rock)
+    const int nb = 1 + rng.below(3);
+    for (int b = 0; b < nb; ++b)
+        banks.push_back({0.2 + 0.6 * rng.uniform(), 0.2 + 0.6 * rng.uniform(), 0.05 + 0.1 * rng.uniform(),
+                         rel * (1.0 + 1.0 * rng.uniform())});
+    const uint64_t sw = hash_seed(s, 1), sx = hash_seed(s, 2), sy = hash_seed(s, 3);
+
+    const int n = c.n;
+    std::vector<double> d((size_t)n * n);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            const double x0 = (j + 0.5) / n, y0 = (i + 0.5) / n;
+            // warp the coordinates so the depth contours wander instead of following the edge
+            const double x = x0 + 0.16 * fbm(sx, x0, y0, 2.0, 3), y = y0 + 0.16 * fbm(sy, x0, y0, 2.0, 3);
+            double e = 2 * std::min(std::min(x, y), std::min(1 - x, 1 - y));  // 0 at the shore, 1 in the middle
+            e = e < 0 ? 0 : e > 1 ? 1 : e;
+            const double shelf = 1 - (1 - e) * (1 - e);  // steep near the shore, flat in the middle
+            double h = shelf;
+            for (const auto& v : valleys) {
+                const double dd = seg_dist(x, y, v.ax, v.ay, v.bx, v.by);
+                h += v.a * std::exp(-dd * dd / (2 * v.w * v.w)) * (0.3 + 0.7 * shelf);
+            }
+            for (const auto& b : banks) {
+                const double dx = x - b.x, dy = y - b.y;
+                h -= b.a * std::exp(-(dx * dx + dy * dy) / (2 * b.w * b.w)) * shelf;
+            }
+            h += 0.5 * rel * fbm(sw, x0, y0, 4.0, 4) * (0.2 + 0.8 * shelf);
+            d[(size_t)i * n + j] = std::max(0.5 * c.depth_shore, c.depth_shore + span * h);
+        }
+    return d;
+}
+
+double Model::sample_depth(int pos, Rng& rng) const {
+    // Box-Muller (two uniforms per reading)
+    const double u1 = 1.0 - rng.uniform(), u2 = rng.uniform();
+    const double z = std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
+    return travel_depth(pos) + cfg_.depth_sigma * z;
+}
+
+double Model::depth_likelihood(int pos, double reading) const {
+    if (!cfg_.depth_obs || std::isnan(reading)) return 1.0;
+    const double z = (reading - travel_depth(pos)) / cfg_.depth_sigma;
+    return std::exp(-0.5 * z * z);
 }
 
 }  // namespace uuv
