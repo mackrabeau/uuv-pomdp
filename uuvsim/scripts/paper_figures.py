@@ -148,11 +148,19 @@ def gospa_table(md, res, ref):
     md.append("")
 
 
+CFG_SET: list[str] = []  # --cfg KEY=VALUE: Config overrides for every run (applied last)
+
+
+def summary_header(md):
+    if CFG_SET:
+        md.append("Config overrides for every run (--cfg): " + ", ".join(f"`{kv}`" for kv in CFG_SET) + "\n")
+
+
 def run_variants(setup, variants, n, horizon, seeds, threads, common=None):
     """variants: [(name, policy, overrides)] -> {name: per-episode metrics}."""
     out = {}
     for name, policy, over in variants:
-        cfg = make_config(setup, [], n=n, horizon=horizon, **{**(common or {}), **over})
+        cfg = make_config(setup, CFG_SET, n=n, horizon=horizon, **{**(common or {}), **over})
         t0 = time.time()
         logs, scores = run_scored(cfg, policy, seeds, threads)
         r = {
@@ -559,13 +567,17 @@ def main():
     ap.add_argument("--threads", type=int, default=os.cpu_count())
     ap.add_argument("--out", default="results/paper")
     ap.add_argument("--f9-policy", default="dest", help="planner for the f9 cost ablation (dest, rh, mcts)")
+    ap.add_argument("--cfg", action="append", default=[], metavar="KEY=VALUE",
+                    help="Config override for every mission run (f4-f9), e.g. --cfg seabed=true --cfg depth_obs=true")
     args = ap.parse_args()
+    CFG_SET[:] = args.cfg
     args.episodes = args.episodes or (4 if args.quick else 64)
     args.out = os.path.abspath(args.out)  # f2 runs from the repo root
     os.makedirs(args.out, exist_ok=True)
     md = ["# Paper figures and tables (track 1)\n",
           f"Generated {time.strftime('%Y-%m-%d %H:%M')} — {args.episodes} paired seeds per variant"
           + (" — QUICK SMOKE TEST, not for the paper" if args.quick else "") + ".\n"]
+    summary_header(md)
     raw = {}
     t0 = time.time()
     order = ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"]

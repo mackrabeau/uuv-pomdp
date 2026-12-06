@@ -109,6 +109,8 @@ def main():
     ap.add_argument("--threads", type=int, default=os.cpu_count())
     ap.add_argument("--set", choices=sorted(SETS), default="ablation")
     ap.add_argument("--out", default=None, help="default results/abstract_eval (ablation) or results/abstract_budget")
+    ap.add_argument("--cfg", action="append", default=[], metavar="KEY=VALUE",
+                    help="Config override for every variant, e.g. --cfg seabed=true --cfg depth_obs=true")
     args = ap.parse_args()
     VARIANTS = SETS[args.set]
     args.out = args.out or OUTS[args.set]
@@ -116,11 +118,13 @@ def main():
     seeds = list(range(SEED0, SEED0 + args.episodes))
     md = [f"# abstract planner vs dest, {args.set} set (mission, n=20, T={args.horizon}, {args.episodes} paired seeds, "
           f"seed block {SEED0})\n"]
+    if args.cfg:
+        md.append("Config overrides for every variant (--cfg): " + ", ".join(f"`{kv}`" for kv in args.cfg) + "\n")
     raw = {}
     for world, wover in WORLDS:
         res = {}
         for name, pol, over in VARIANTS:
-            cfg = make_config("mission", [], n=20, horizon=args.horizon, **wover, **over)
+            cfg = make_config("mission", args.cfg, n=20, horizon=args.horizon, **wover, **over)
             t0 = time.time()
             logs, scores = run_scored(cfg, pol, seeds, args.threads)
             res[name] = {**metrics(logs, time.time() - t0, pol), **scores}
