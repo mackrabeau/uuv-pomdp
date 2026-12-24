@@ -40,6 +40,7 @@ Episode::Episode(const Config& cfg, const std::string& filter, const std::string
     if (model_.mag_obs()) {
         Rng r(hash_seed((uint64_t)model_.cfg().mag_seed, kMag));
         mag_.moments = model_.sample_moments(map_, r);
+        mag_.background = model_.true_background();
         if (cfg.initial_scan) {  // the filters predict the drift before the first reading too
             Rng d(hash_seed(seed, kMagDrift));
             mag_.drift = model_.sample_drift(0.0, d);

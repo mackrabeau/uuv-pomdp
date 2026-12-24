@@ -1396,6 +1396,22 @@ static void test_magnetometer() {
         const double sd = std::sqrt(v / cnt);
         CHECK(std::abs(sd - on.mag_map_sd) < 0.15 * on.mag_map_sd, "background sd %.1f nT, not %.1f", sd, on.mag_map_sd);
     }
+    {  // map error: the agent's map stays, the true field moves by about mag_map_err_sd, the agent's variance grows by it
+        double v = 0;
+        int cnt = 0;
+        for (int s = 0; s < 40; ++s) {
+            Config e = on, z = on;
+            e.mag_seed = z.mag_seed = s;
+            e.mag_map_err_sd = 20;
+            const Model m(e), m0(z);
+            CHECK(m.mag_background() == m0.mag_background(), "the map error changed the agent's map");
+            CHECK(m0.true_background() == m0.mag_background(), "true field differs from the map without an error");
+            CHECK(std::abs(m.mag_map_var(50) - m0.mag_map_var(50) - 400) < 1e-9, "the agent ignores the map error");
+            const auto t = m.true_background();
+            for (int k = 0; k < m.num_cells; ++k) v += std::pow(t[k] - m.mag_map(k), 2), ++cnt;
+        }
+        CHECK(std::abs(std::sqrt(v / cnt) - 20) < 3, "map error sd %.1f nT, not 20", std::sqrt(v / cnt));
+    }
     {  // dipole straight below, tiny cells: 100 (3 cos^2 - 1) M / h^3 nT, cos = down part of Earth's field
         Config e = on;
         e.cell_m = 1e-3;
@@ -1426,7 +1442,7 @@ static void test_magnetometer() {
         const int N = 40000;
         for (int i = 0; i < N; ++i) {
             const auto map = m.sample_map(r);
-            const double z = m.sample_mag(q, m.sample_moments(map, r), 5.0 + 10.0 * r.normal(), r) - m.mag_map(q);
+            const double z = m.sample_mag(q, {m.true_background(), m.sample_moments(map, r), 5.0 + 10.0 * r.normal()}, r) - m.mag_map(q);
             ms += z / N, ss += z * z / N;
         }
         const double s1 = std::sqrt(sq - mean * mean), s2 = std::sqrt(ss - ms * ms);
@@ -1452,6 +1468,7 @@ static void test_magnetometer() {
             const auto map = m.sample_map(rng);
             MagTruth truth;
             truth.moments = m.sample_moments(map, rng);
+            truth.background = m.true_background();
             int pos = e.p0;
             for (int t = 0; t < 10; ++t, ++cnt) {
                 const int a = rng.below(m.active_actions());

@@ -24,6 +24,32 @@ double dipole_kernel(double north, double east, double down) {
 
 }  // namespace
 
+// a sum of plane waves, in metres from the grid centre, with standard deviation sd
+std::vector<double> Model::mag_field(uint64_t seed, double sd) const {
+    std::vector<double> f(num_cells, 0.0);
+    Rng rng(seed);
+    constexpr int W = 32;
+    const double amp = sd * std::sqrt(2.0 / W);
+    for (int w = 0; w < W; ++w) {
+        const double lambda = cfg_.mag_map_scale * std::pow(2.0, 2.0 * rng.uniform() - 1.0);
+        const double dir = kTwoPi * rng.uniform(), phase = kTwoPi * rng.uniform();
+        const double kx = kTwoPi / lambda * std::cos(dir), ky = kTwoPi / lambda * std::sin(dir);
+        for (int k = 0; k < num_cells; ++k) {
+            const double x = (col(k) - 0.5 * (n - 1)) * cfg_.cell_m, y = (row(k) - 0.5 * (n - 1)) * cfg_.cell_m;
+            f[k] += amp * std::cos(kx * x + ky * y + phase);
+        }
+    }
+    return f;
+}
+
+std::vector<double> Model::true_background() const {
+    std::vector<double> f = mag_map_;
+    if (!cfg_.mag_map || cfg_.mag_map_err_sd <= 0) return f;
+    const auto err = mag_field(hash_seed(cfg_.mag_seed < 0 ? 0 : (uint64_t)cfg_.mag_seed, 0x455252), cfg_.mag_map_err_sd);
+    for (int k = 0; k < num_cells; ++k) f[k] += err[k];
+    return f;
+}
+
 void Model::init_mag() {
     mag_mean_.assign(L, 0.0);
     mag_m2_.assign(L, 0.0);
@@ -33,29 +59,17 @@ void Model::init_mag() {
     mag_q2_ = c.mag_drift_sd * c.mag_drift_sd * (1.0 - mag_phi_ * mag_phi_);
     const uint64_t seed = c.mag_seed < 0 ? 0 : (uint64_t)c.mag_seed;
 
-    // background map: a sum of plane waves, in metres from the grid centre
     mag_map_.assign(num_cells, 0.0);
     mag_map_var_.assign(num_cells, 0.0);
     if (c.mag_map) {
-        Rng rng(hash_seed(seed, 0x4d4150));
-        constexpr int W = 32;
-        const double amp = c.mag_map_sd * std::sqrt(2.0 / W);
-        for (int w = 0; w < W; ++w) {
-            const double lambda = c.mag_map_scale * std::pow(2.0, 2.0 * rng.uniform() - 1.0);
-            const double dir = kTwoPi * rng.uniform(), phase = kTwoPi * rng.uniform();
-            const double kx = kTwoPi / lambda * std::cos(dir), ky = kTwoPi / lambda * std::sin(dir);
-            for (int k = 0; k < num_cells; ++k) {
-                const double x = (col(k) - 0.5 * (n - 1)) * c.cell_m, y = (row(k) - 0.5 * (n - 1)) * c.cell_m;
-                mag_map_[k] += amp * std::cos(kx * x + ky * y + phase);
-            }
-        }
+        mag_map_ = mag_field(hash_seed(seed, 0x4d4150), c.mag_map_sd);
         // the UUV is anywhere in its cell: variance from the local slope
         for (int k = 0; k < num_cells; ++k) {
             const int i = row(k), j = col(k);
             const int i0 = std::max(0, i - 1), i1 = std::min(n - 1, i + 1), j0 = std::max(0, j - 1), j1 = std::min(n - 1, j + 1);
             const double di = i1 > i0 ? (mag_map_[cell(i1, j)] - mag_map_[cell(i0, j)]) / (i1 - i0) : 0.0;
             const double dj = j1 > j0 ? (mag_map_[cell(i, j1)] - mag_map_[cell(i, j0)]) / (j1 - j0) : 0.0;
-            mag_map_var_[k] = (di * di + dj * dj) / 12.0;
+            mag_map_var_[k] = (di * di + dj * dj) / 12.0 + c.mag_map_err_sd * c.mag_map_err_sd;
         }
     }
 
@@ -112,10 +126,13 @@ double Model::sample_drift(double drift, Rng& rng) const {
     return mag_phi_ * drift + std::sqrt(mag_q2_) * rng.normal();
 }
 
-double Model::sample_mag(int pos, const std::vector<double>& moments, double drift, Rng& rng) const {
-    double z = mag_map_[pos] + drift, var = cfg_.mag_sigma * cfg_.mag_sigma + mag_map_var_[pos];
+double Model::sample_mag(int pos, const MagTruth& truth, Rng& rng) const {
+    // the map error is in the true background, so it isn't noise here
+    const double err2 = cfg_.mag_map ? cfg_.mag_map_err_sd * cfg_.mag_map_err_sd : 0.0;
+    double z = truth.background[pos] + truth.drift;
+    double var = cfg_.mag_sigma * cfg_.mag_sigma + std::max(0.0, mag_map_var_[pos] - err2);
     for (const auto& f : mag_foot_[pos]) {
-        const double M = moments[f.cell];
+        const double M = truth.moments[f.cell];
         z += M * f.g;
         var += M * M * (f.e2 - f.g * f.g);
     }

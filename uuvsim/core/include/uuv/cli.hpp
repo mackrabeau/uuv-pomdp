@@ -59,6 +59,7 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "mag_range") return I(c.mag_range);
     if (key == "mag_map_sd") return D(c.mag_map_sd);
     if (key == "mag_map_scale") return D(c.mag_map_scale);
+    if (key == "mag_map_err_sd") return D(c.mag_map_err_sd);
     if (key == "mag_sigma") return D(c.mag_sigma);
     if (key == "mag_drift_sd") return D(c.mag_drift_sd);
     if (key == "mag_drift_tau") return D(c.mag_drift_tau);

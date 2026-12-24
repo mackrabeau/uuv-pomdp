@@ -176,6 +176,7 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("mag_range", &Config::mag_range)
         .def_readwrite("mag_map_sd", &Config::mag_map_sd)
         .def_readwrite("mag_map_scale", &Config::mag_map_scale)
+        .def_readwrite("mag_map_err_sd", &Config::mag_map_err_sd)
         .def_readwrite("mag_sigma", &Config::mag_sigma)
         .def_readwrite("mag_drift_sd", &Config::mag_drift_sd)
         .def_readwrite("mag_drift_tau", &Config::mag_drift_tau)
@@ -274,7 +275,7 @@ PYBIND11_MODULE(_core, mod) {
                                   "seabed", "seabed_seed", "depth_shore", "depth_deep", "depth_relief", "depth_obs",
                                   "depth_max", "depth_sigma",
                                   "mag_map", "mag_mines", "mag_seed", "cell_m", "mag_height", "mag_moment_mine", "mag_moment_object", "mag_object_none",
-                                  "mag_range", "mag_map_sd", "mag_map_scale", "mag_sigma", "mag_drift_sd", "mag_drift_tau", "mag_outlier", "mag_exact"})
+                                  "mag_range", "mag_map_sd", "mag_map_scale", "mag_map_err_sd", "mag_sigma", "mag_drift_sd", "mag_drift_tau", "mag_outlier", "mag_exact"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : c.info == InfoMeasure::Mine ? "mine" : "shannon";
             return d;
@@ -441,7 +442,7 @@ PYBIND11_MODULE(_core, mod) {
                 std::fill(a.mutable_data(), a.mutable_data() + m.num_cells, std::nan(""));
                 std::copy(m.mag_background().begin(), m.mag_background().end(), a.mutable_data());
                 return a;
-            }, "this episode's magnetic map in nT (n, n); NaN without the magnetometer")
+            }, "the agent's magnetic map in nT (n, n); NaN without the magnetometer")
         .def_property_readonly("seabed_seed", [](const Episode& e) { return e.model().cfg().seabed_seed; })
         .def_property_readonly("done", &Episode::done)
         .def_property_readonly("complete", &Episode::complete)

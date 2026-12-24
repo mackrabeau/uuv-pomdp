@@ -132,8 +132,8 @@ void Config::validate() const {
     if (mag_map || mag_mines) {
         if (cell_m <= 0 || mag_height <= 0 || mag_sigma <= 0 || mag_drift_tau <= 0 || mag_map_scale <= 0)
             throw std::invalid_argument("cell_m, mag_height, mag_sigma, mag_drift_tau, mag_map_scale must be > 0");
-        if (mag_drift_sd < 0 || mag_map_sd < 0 || mag_moment_mine < 0 || mag_moment_object < 0)
-            throw std::invalid_argument("mag_drift_sd, mag_map_sd, mag_moment_* must be >= 0");
+        if (mag_drift_sd < 0 || mag_map_sd < 0 || mag_map_err_sd < 0 || mag_moment_mine < 0 || mag_moment_object < 0)
+            throw std::invalid_argument("mag_drift_sd, mag_map_sd, mag_map_err_sd, mag_moment_* must be >= 0");
         if (mag_object_none < 0 || mag_object_none > 1 || mag_outlier < 0 || mag_outlier >= 1)
             throw std::invalid_argument("mag_object_none must be in [0,1], mag_outlier in [0,1)");
         if (mag_range < 0 || mag_range > 9) throw std::invalid_argument("mag_range must be in [0,9]");
@@ -470,7 +470,7 @@ Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng,
     }
     if (cfg_.known_position) o.pos_hint = pos;
     if (cfg_.depth_obs) o.depth = sample_depth(pos, rng);  // after the sonar: its draws don't change
-    if (mag && mag_obs()) o.mag = sample_mag(pos, mag->moments, mag->drift, rng);
+    if (mag && mag_obs()) o.mag = sample_mag(pos, *mag, rng);
     return o;
 }
 

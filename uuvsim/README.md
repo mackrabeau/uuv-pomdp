@@ -304,6 +304,9 @@ Two switches, separately or together, add one magnetic field-strength reading
   carries a map of it, so a reading says something about the position. The map
   is synthetic (`mag_map_sd` nT, typical wavelength `mag_map_scale` metres),
   one per episode seed (`mag_seed`).
+  With `mag_map_err_sd` > 0 the true field differs from the agent's map by a
+  smooth error of that size. The agent knows the size, and treats the error as
+  fresh noise at every reading.
 * `mag_mines=true`: mines and objects are induced dipoles `mag_height` metres
   below the UUV, within `mag_range` cells. A mine has moment
   `mag_moment_mine`; an object has none with probability `mag_object_none`,
@@ -329,8 +332,7 @@ the drift with a Kalman filter. Approximations:
   fresh noise at every reading.
 * `exact` merges the drifts of paths that meet in one state.
 
-Not modelled: the vehicle's own magnetism, errors in the magnetic map (beyond
-`mag_sigma`), dropouts, tides and magnetic storms.
+Not modelled: the vehicle's own magnetism, dropouts, tides, magnetic storms.
 
 ```
 python uuvsim/scripts/mag_runs.py --boundary clip water   # off / map / mines / both

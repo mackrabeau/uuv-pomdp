@@ -541,6 +541,7 @@ private:
             const MagDrift d = b.mag_drift();
             w.mag.drift = d.mean + std::sqrt(d.var) * r.normal();
             w.mag.moments = m_.sample_moments(w.map, r);
+            w.mag.background = m_.mag_background();
         }
         return w;
     }

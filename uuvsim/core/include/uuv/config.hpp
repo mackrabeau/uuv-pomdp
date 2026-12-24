@@ -139,6 +139,10 @@ struct Config {
     int mag_range = 3;                 // cells; dipoles further away are left out (world and agent)
     double mag_map_sd = 50.0;          // background variation, nT
     double mag_map_scale = 40.0;       // its typical wavelength, metres
+    // The true background = the agent's map + an error field with this sd and the
+    // same wavelength. The agent knows the sd, not the field, and counts it as
+    // fresh noise at every reading.
+    double mag_map_err_sd = 0.0;
     double mag_sigma = 2.0;            // white noise per reading, nT
     double mag_drift_sd = 50.0;        // long-run sd of the drift, nT (0 at launch)
     double mag_drift_tau = 60.0;       // its time constant, steps

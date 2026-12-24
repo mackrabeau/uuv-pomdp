@@ -25,7 +25,7 @@ struct FootEntry { int off; int cell; };   // offset index -> absolute cell
 struct Trans { int pos; double prob; };
 struct MagEntry { int cell, slot; double g, e2; };  // dipole kernel: mean and mean square over the UUV's cell, nT per A m^2
 struct MagDrift { double mean = 0, var = 0; };      // Gaussian belief over the magnetometer drift, nT
-struct MagTruth { std::vector<double> moments; double drift = 0; };  // true moment per cell and drift
+struct MagTruth { std::vector<double> background, moments; double drift = 0; };  // true field and moment per cell, drift
 
 // bitmask over sensor offsets (up to kMaxOffsets): bit o set iff offset o
 // produced a reading. 256 bits allow a sonar radius up to r = 9
@@ -151,8 +151,8 @@ public:
 
     // ---- magnetometer (cfg.mag_map / cfg.mag_mines, see magnetometer.hpp) ----
     bool mag_obs() const { return cfg_.mag_map || cfg_.mag_mines; }
-    double mag_map(int k) const { return mag_map_[k]; }          // known background, nT
-    double mag_map_var(int k) const { return mag_map_var_[k]; }  // its variance inside the cell
+    double mag_map(int k) const { return mag_map_[k]; }          // the agent's map of the background, nT
+    double mag_map_var(int k) const { return mag_map_var_[k]; }  // its variance: position inside the cell + map error
     const std::vector<double>& mag_background() const { return mag_map_; }  // empty without the magnetometer
     const std::vector<MagEntry>& mag_footprint(int pos) const { return mag_foot_[pos]; }
     int mag_slots() const { return mag_slots_; }                 // kernel cells (0 without mag_mines)
@@ -160,9 +160,10 @@ public:
     double mag_mean(int l) const { return mag_mean_[l]; }        // E[moment | label]
     double mag_m2(int l) const { return mag_m2_[l]; }            // E[moment^2 | label]
     MagDrift predict_drift(const MagDrift& d) const { return {mag_phi_ * d.mean, mag_phi_ * mag_phi_ * d.var + mag_q2_}; }
+    std::vector<double> true_background() const;  // the agent's map + this mag_seed's map error
     double sample_drift(double drift, Rng& rng) const;
     std::vector<double> sample_moments(const std::vector<int8_t>& map, Rng& rng) const;
-    double sample_mag(int pos, const std::vector<double>& moments, double drift, Rng& rng) const;
+    double sample_mag(int pos, const MagTruth& truth, Rng& rng) const;
 
     // rho_delta(obs | true) for offset index `off`
     double rho(int off, int true_l, int obs_l) const { return rho_[(off * L + true_l) * L + obs_l]; }
@@ -227,6 +228,7 @@ private:
     std::vector<double> lambda_, strike_;
     std::vector<double> seabed_;
     void init_mag();
+    std::vector<double> mag_field(uint64_t seed, double sd) const;
     std::vector<double> mag_map_, mag_map_var_, mag_mean_, mag_m2_;
     std::vector<std::vector<MagEntry>> mag_foot_;
     std::vector<int> mag_slot_;
