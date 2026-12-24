@@ -22,6 +22,7 @@ endif()
 # ---------------------------------------------------------------- core
 add_library(uuvcore STATIC
   core/src/model.cpp
+  core/src/magnetometer.cpp
   core/src/belief.cpp
   core/src/policy.cpp
   core/src/baselines.cpp

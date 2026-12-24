@@ -23,6 +23,9 @@ struct Action { int di, dj; };
 struct Offset { int di, dj; double dist; };
 struct FootEntry { int off; int cell; };   // offset index -> absolute cell
 struct Trans { int pos; double prob; };
+struct MagEntry { int cell, slot; double g, e2; };  // dipole kernel: mean and mean square over the UUV's cell, nT per A m^2
+struct MagDrift { double mean = 0, var = 0; };      // Gaussian belief over the magnetometer drift, nT
+struct MagTruth { std::vector<double> moments; double drift = 0; };  // true moment per cell and drift
 
 // bitmask over sensor offsets (up to kMaxOffsets): bit o set iff offset o
 // produced a reading. 256 bits allow a sonar radius up to r = 9
@@ -42,6 +45,7 @@ struct Obs {
     int pos_hint = -1;      // true position (known_position mode only)
     int sensor = 0;         // 0 survey sonar, 1 identification sensor (inspect)
     double depth = std::numeric_limits<double>::quiet_NaN();  // depth reading (metres); NaN = none
+    double mag = std::numeric_limits<double>::quiet_NaN();    // magnetometer reading (nT); NaN = none
 };
 
 class Model {
@@ -145,6 +149,21 @@ public:
     // the seabed field for seed s on an n x n grid (cell centres of the unit square)
     static std::vector<double> make_seabed(const Config& c, uint64_t s);
 
+    // ---- magnetometer (cfg.mag_map / cfg.mag_mines, see magnetometer.hpp) ----
+    bool mag_obs() const { return cfg_.mag_map || cfg_.mag_mines; }
+    double mag_map(int k) const { return mag_map_[k]; }          // known background, nT
+    double mag_map_var(int k) const { return mag_map_var_[k]; }  // its variance inside the cell
+    const std::vector<double>& mag_background() const { return mag_map_; }  // empty without the magnetometer
+    const std::vector<MagEntry>& mag_footprint(int pos) const { return mag_foot_[pos]; }
+    int mag_slots() const { return mag_slots_; }                 // kernel cells (0 without mag_mines)
+    int mag_slot(int off) const { return mag_slot_[off]; }       // kernel slot of a sonar offset, -1 = none
+    double mag_mean(int l) const { return mag_mean_[l]; }        // E[moment | label]
+    double mag_m2(int l) const { return mag_m2_[l]; }            // E[moment^2 | label]
+    MagDrift predict_drift(const MagDrift& d) const { return {mag_phi_ * d.mean, mag_phi_ * mag_phi_ * d.var + mag_q2_}; }
+    double sample_drift(double drift, Rng& rng) const;
+    std::vector<double> sample_moments(const std::vector<int8_t>& map, Rng& rng) const;
+    double sample_mag(int pos, const std::vector<double>& moments, double drift, Rng& rng) const;
+
     // rho_delta(obs | true) for offset index `off`
     double rho(int off, int true_l, int obs_l) const { return rho_[(off * L + true_l) * L + obs_l]; }
     const double* rho_row(int off, int true_l) const { return &rho_[(off * L + true_l) * L]; }
@@ -183,8 +202,9 @@ public:
     int sample_next(int pos, int a, Rng& rng) const;
     // world_seed: under "unknown", outside offsets read world_label(world_seed, .)
     // through rho (ignored otherwise)
+    // mag: the true moments and drift; without it there is no magnetometer reading
     Obs sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor = 0,
-                           uint64_t world_seed = 0) const;
+                           uint64_t world_seed = 0, const MagTruth* mag = nullptr) const;
 
 private:
     Config cfg_;
@@ -206,6 +226,12 @@ private:
     std::vector<std::vector<int>> prox_;
     std::vector<double> lambda_, strike_;
     std::vector<double> seabed_;
+    void init_mag();
+    std::vector<double> mag_map_, mag_map_var_, mag_mean_, mag_m2_;
+    std::vector<std::vector<MagEntry>> mag_foot_;
+    std::vector<int> mag_slot_;
+    int mag_slots_ = 0;
+    double mag_phi_ = 0, mag_q2_ = 0;
 };
 
 }  // namespace uuv

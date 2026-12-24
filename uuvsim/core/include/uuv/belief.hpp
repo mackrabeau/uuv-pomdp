@@ -28,6 +28,8 @@
 
 namespace uuv {
 
+struct MagPosterior;  // magnetometer.hpp
+
 class Belief {
 public:
     virtual ~Belief() = default;
@@ -55,6 +57,9 @@ public:
     // the filter has a joint belief, so the map belongs to that position; the
     // default draws the map and the position independently.
     virtual int sample_state(Rng& rng, std::vector<int8_t>& map) const;
+
+    // magnetometer drift (nT), over all hypotheses
+    virtual MagDrift mag_drift() const { return {}; }
 
     // number of updates where no hypothesis explained y (soft fallback used)
     int fallbacks() const { return fallbacks_; }
@@ -112,16 +117,19 @@ public:
     double safety(int a) const;               // c_safe(pi, a)
     Obs sample_observation(int a, Rng& rng) const;  // y ~ G(. | pi, a)
     const Model& model() const { return *m_; }
+    MagDrift mag_drift() const override { return drift_; }
+    void set_mag_drift(const MagDrift& d) { drift_ = d; }
 
 private:
     void init_caches();
-    double likelihood(int q, const Obs& y, bool ignore_mask) const;
+    double likelihood(int q, const Obs& y, bool ignore_mask, const MagDrift& d, MagPosterior* mag) const;
 
     const Model* m_;
     std::vector<double> pos_, cells_;
     std::vector<double> H_, M_, G_, C_;  // per-cell Shannon entropy, P(mine) entropy, Rao term, log P(clear)
     double sumH_ = 0, sumM_ = 0, sumG_ = 0, sumC_ = 0;
     std::vector<int> support_;
+    MagDrift drift_;
 };
 
 class ExactBelief final : public Belief {
@@ -140,6 +148,7 @@ public:
     // joint belief B[map * n^2 + pos], maps in base-L with cell 0 most significant
     const std::vector<double>& joint() const { return B_; }
     int num_maps() const { return num_maps_; }
+    MagDrift mag_drift() const override;
 
     static long long state_count(const Model& m);  // L^(n^2) * n^2 (or -1 on overflow)
 
@@ -150,6 +159,7 @@ private:
     int num_maps_;
     std::vector<int8_t> maps_;  // num_maps x n^2
     std::vector<double> B_, pos_, cells_;
+    std::vector<MagDrift> D_;  // drift per state (moment matched where paths merge); empty without the magnetometer
 };
 
 class RBPFBelief final : public Belief {
@@ -166,6 +176,7 @@ public:
     int sample_state(Rng& rng, std::vector<int8_t>& map) const override;
     void particles(std::vector<std::pair<int, double>>& out) const override;
 
+    MagDrift mag_drift() const override;
     int num_particles() const { return K_; }
     double ess() const;
     int resamples() const { return resamples_; }
@@ -182,6 +193,7 @@ private:
     std::vector<int> pos_;
     std::vector<double> w_;
     std::vector<double> maps_;  // K x n^2 x L
+    std::vector<MagDrift> drift_;  // per particle
     int resamples_ = 0;
 
     mutable bool dirty_ = true;

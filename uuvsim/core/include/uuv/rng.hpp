@@ -3,6 +3,7 @@
 // defined, so the same seed would give different episodes on MSVC vs clang;
 // everything here is bit-identical across compilers.
 
+#include <cmath>
 #include <cstdint>
 
 namespace uuv {
@@ -44,6 +45,12 @@ public:
 
     // uniform in [0, 1)
     double uniform() { return double(next() >> 11) * (1.0 / 9007199254740992.0); }
+
+    // standard normal (Box-Muller, two uniforms per draw)
+    double normal() {
+        const double u1 = 1.0 - uniform(), u2 = uniform();
+        return std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
+    }
 
     // uniform integer in [0, n)
     int below(int n) { return int(uniform() * n); }

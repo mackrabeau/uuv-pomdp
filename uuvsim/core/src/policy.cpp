@@ -65,7 +65,9 @@ RootSafety root_safety(const Model& m, const Belief& b, const FactoredBelief& fb
 
 FactoredBelief to_factored(const Model& m, const Belief& b) {
     if (auto f = dynamic_cast<const FactoredBelief*>(&b)) return *f;
-    return FactoredBelief(m, b.pos_marginal(), b.cell_marginals());
+    FactoredBelief f(m, b.pos_marginal(), b.cell_marginals());
+    f.set_mag_drift(b.mag_drift());
+    return f;
 }
 
 std::vector<double> safe_distance_field(const Model& m, const std::vector<double>& cells, int target, double block_risk) {

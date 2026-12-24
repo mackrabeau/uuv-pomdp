@@ -129,6 +129,18 @@ void Config::validate() const {
         if (!seabed) throw std::invalid_argument("depth_obs needs seabed");
         if (depth_max <= 0 || depth_sigma <= 0) throw std::invalid_argument("depth_max and depth_sigma must be > 0");
     }
+    if (mag_map || mag_mines) {
+        if (cell_m <= 0 || mag_height <= 0 || mag_sigma <= 0 || mag_drift_tau <= 0 || mag_map_scale <= 0)
+            throw std::invalid_argument("cell_m, mag_height, mag_sigma, mag_drift_tau, mag_map_scale must be > 0");
+        if (mag_drift_sd < 0 || mag_map_sd < 0 || mag_moment_mine < 0 || mag_moment_object < 0)
+            throw std::invalid_argument("mag_drift_sd, mag_map_sd, mag_moment_* must be >= 0");
+        if (mag_object_none < 0 || mag_object_none > 1 || mag_outlier < 0 || mag_outlier >= 1)
+            throw std::invalid_argument("mag_object_none must be in [0,1], mag_outlier in [0,1)");
+        if (mag_range < 0 || mag_range > 9) throw std::invalid_argument("mag_range must be in [0,9]");
+        if (mag_exact < 1 || mag_exact > 5) throw std::invalid_argument("mag_exact must be in [1,5]");
+        // cells outside the window hold mines the filters don't track
+        if (mag_mines && boundary == "unknown") throw std::invalid_argument("mag_mines doesn't work with boundary=unknown");
+    }
     if (world_scale < 1) throw std::invalid_argument("world_scale must be >= 1");
     if (world_scale > 1) {
         if (world_mines < 0 && world_objects < 0)
@@ -290,6 +302,7 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
     if (L > 1) strike_[1] = cfg_.strike_mine;
     if (L > 2) strike_[2] = cfg_.strike_obj;
 
+    init_mag();
     if (cfg_.seabed) seabed_ = make_seabed(cfg_, cfg_.seabed_seed < 0 ? 0 : (uint64_t)cfg_.seabed_seed);
 }
 
@@ -438,7 +451,8 @@ double Model::outside_likelihood(int pos, const Obs& y) const {
     return lik;
 }
 
-Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor, uint64_t world_seed) const {
+Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng, int sensor, uint64_t world_seed,
+                              const MagTruth* mag) const {
     Obs o;
     o.y.assign(obs_len, -1);
     o.sensor = sensor;
@@ -456,6 +470,7 @@ Obs Model::sample_observation(const std::vector<int8_t>& map, int pos, Rng& rng,
     }
     if (cfg_.known_position) o.pos_hint = pos;
     if (cfg_.depth_obs) o.depth = sample_depth(pos, rng);  // after the sonar: its draws don't change
+    if (mag && mag_obs()) o.mag = sample_mag(pos, mag->moments, mag->drift, rng);
     return o;
 }
 

@@ -53,6 +53,7 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 struct Scenario {
     std::vector<int8_t> map;
     int pos = 0;
+    MagTruth mag;
 };
 
 struct Macro {
@@ -456,7 +457,8 @@ private:
             // the scenario's true system moves and is observed
             const int attempt = m_.sample_next(w.pos, a, r);
             if (!(m_.blocks() && attempt != w.pos && w.map[attempt] == Model::kObject)) w.pos = attempt;
-            const Obs y = m_.sample_observation(w.map, w.pos, r, m_.sensor_of(a));
+            if (m_.mag_obs()) w.mag.drift = m_.sample_drift(w.mag.drift, r);
+            const Obs y = m_.sample_observation(w.map, w.pos, r, m_.sensor_of(a), 0, &w.mag);
             b.update(a, y, r);
             const double I2 = b.potential();
             total += disc * (cs + (I2 - I));
@@ -503,7 +505,8 @@ private:
             const double cs = (steps == 0 && forced_first >= 0) ? forced_safe : b.safety(a);
             const int attempt = m_.sample_next(w.pos, a, r);
             if (!(m_.blocks() && attempt != w.pos && w.map[attempt] == Model::kObject)) w.pos = attempt;
-            const Obs y = m_.sample_observation(w.map, w.pos, r, m_.sensor_of(a));
+            if (m_.mag_obs()) w.mag.drift = m_.sample_drift(w.mag.drift, r);
+            const Obs y = m_.sample_observation(w.map, w.pos, r, m_.sensor_of(a), 0, &w.mag);
             b.update(a, y, r);
             const double I2 = b.potential();
             total += disc * (cs + (I2 - I));
@@ -534,6 +537,11 @@ private:
             }
         w.map.resize(m_.num_cells);
         for (int k = 0; k < m_.num_cells; ++k) w.map[k] = (int8_t)r.categorical(&cells[k * m_.L], m_.L);
+        if (m_.mag_obs()) {
+            const MagDrift d = b.mag_drift();
+            w.mag.drift = d.mean + std::sqrt(d.var) * r.normal();
+            w.mag.moments = m_.sample_moments(w.map, r);
+        }
         return w;
     }
 

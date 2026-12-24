@@ -12,6 +12,7 @@ scale past the legacy Python solver (n ≈ 3) to n = 20 and beyond.
 | `tests/` | `uuv_tests` (correctness), `uuv_bench` (timing / quick comparisons) |
 
 Inside `core/src/`: `model.cpp` (grid, motion, sensors, mission area),
+`magnetometer.cpp` (magnetic map, dipoles, drift),
 `belief.cpp` (exact, factored and particle filters; information and safety
 costs), `episode.cpp` (one run and its metrics), `evaluator.cpp` (value net).
 Planners have one file each: `baselines.cpp` (random, lawnmower),
@@ -289,6 +290,56 @@ The viewer draws the seabed in chart colours (darker = deeper), isobaths,
 soundings and, with `depth_obs`, a white line where the seabed passes
 `depth_max`. Python: `Episode.seabed`, `Model.seabed`, the `depth` column of
 the log, `Belief.update(..., depth=...)`.
+
+## NV magnetometer
+
+> **Work in progress.** Both switches are off by default. Mine moments, the
+> UUV's height, the magnetic map and the drift time constant are placeholders,
+> not measured values.
+
+Two switches, separately or together, add one magnetic field-strength reading
+(nT) to every observation:
+
+* `mag_map=true`: the background field varies over the grid and the agent
+  carries a map of it, so a reading says something about the position. The map
+  is synthetic (`mag_map_sd` nT, typical wavelength `mag_map_scale` metres),
+  one per episode seed (`mag_seed`).
+* `mag_mines=true`: mines and objects are induced dipoles `mag_height` metres
+  below the UUV, within `mag_range` cells. A mine has moment
+  `mag_moment_mine`; an object has none with probability `mag_object_none`,
+  otherwise uniform up to `mag_moment_object`.
+
+The reading is `map(p) + dipoles + drift + noise`. It uses field strength, not
+the vector, because 1° of heading error alone moves the horizontal components
+by about 320 nT. The slip model doesn't change: this is a position fix, not
+odometry. `mag_sigma` and `mag_drift_sd` are rounded from the
+[nvmag](https://github.com/mackrabeau/nvmag) sensor simulation, see
+`config.hpp`. `cell_m` (5 m) only affects the magnetometer; on a k times finer
+grid set it to 5/k.
+
+The code is in `magnetometer.hpp` / `magnetometer.cpp`. Every particle tracks
+the drift with a Kalman filter. Approximations:
+
+* A reading depends on several cells, so cells are no longer independent given
+  the path. Each update enumerates the labels of the `mag_exact` most relevant
+  cells and leaves the others unchanged. The `rbpf` therefore doesn't converge
+  to the exact belief when `mag_mines` is on; `uuv_tests` prints the error on a
+  4x4 grid.
+* An object's unknown strength and the UUV's place inside its cell count as
+  fresh noise at every reading.
+* `exact` merges the drifts of paths that meet in one state.
+
+Not modelled: the vehicle's own magnetism, errors in the magnetic map (beyond
+`mag_sigma`), dropouts, tides and magnetic storms.
+
+```
+python uuvsim/scripts/mag_runs.py --boundary clip water   # off / map / mines / both
+uuv_viz --policy dest --mag_map 1 --mag_mines 1 [other flags]
+```
+
+The viewer runs with the sensor but doesn't draw the magnetic map. Python:
+`Episode.mag_background`, the `mag`, `mag_drift` and `mag_drift_est` columns of
+the log, `Belief.update(..., mag=...)`.
 
 ## Python planners on arbitrary beliefs
 

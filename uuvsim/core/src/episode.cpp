@@ -17,18 +17,19 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-enum Stream : uint64_t { kMap = 1, kEnv = 2, kFilter = 3, kPolicy = 4, kInitScan = 5, kSeabed = 6 };
+enum Stream : uint64_t { kMap = 1, kEnv = 2, kFilter = 3, kPolicy = 4, kInitScan = 5, kSeabed = 6, kMag = 7, kMagDrift = 8 };
 
-// seabed_seed < 0: one seabed per episode seed, from its own stream
-Config with_seabed_seed(Config c, uint64_t seed) {
+// seabed_seed / mag_seed < 0: one seabed and one magnetic map per episode seed, from their own streams
+Config with_world_seeds(Config c, uint64_t seed) {
     if (c.seabed && c.seabed_seed < 0) c.seabed_seed = (long long)(hash_seed(seed, kSeabed) >> 1);
+    if ((c.mag_map || c.mag_mines) && c.mag_seed < 0) c.mag_seed = (long long)(hash_seed(seed, kMag) >> 1);
     return c;
 }
 
 }  // namespace
 
 Episode::Episode(const Config& cfg, const std::string& filter, const std::string& policy, uint64_t seed)
-    : model_(with_seabed_seed(cfg, seed)),
+    : model_(with_world_seeds(cfg, seed)),
       seed_(seed),
       filter_rng_(hash_seed(seed, kFilter)),
       policy_rng_(hash_seed(seed, kPolicy)) {
@@ -36,13 +37,21 @@ Episode::Episode(const Config& cfg, const std::string& filter, const std::string
     policy_ = make_policy(policy, model_);
     Rng map_rng(hash_seed(seed, kMap));
     map_ = model_.sample_world(map_rng, &world_seed_);
+    if (model_.mag_obs()) {
+        Rng r(hash_seed((uint64_t)model_.cfg().mag_seed, kMag));
+        mag_.moments = model_.sample_moments(map_, r);
+        if (cfg.initial_scan) {  // the filters predict the drift before the first reading too
+            Rng d(hash_seed(seed, kMagDrift));
+            mag_.drift = model_.sample_drift(0.0, d);
+        }
+    }
     pos_ = cfg.p0;
     path_.push_back(pos_);
     if (cfg.initial_scan) {
         // observe at the known launch cell: a "stay" update with the position
         // pinned to p0 is exactly the observation-only update F(pi_0, y_0)
         Rng env(hash_seed(seed_, kInitScan));
-        last_obs_ = model_.sample_observation(map_, pos_, env, 0, world_seed_);
+        last_obs_ = model_.sample_observation(map_, pos_, env, 0, world_seed_, &mag_);
         last_obs_.pos_hint = pos_;
         belief_->update(model_.action_index(0, 0), last_obs_, filter_rng_);
     }
@@ -73,7 +82,11 @@ void Episode::advance(int a, double plan_ms) {
     const int attempt = model_.sample_next(pos_, a, env);
     collided_ = model_.blocks() && attempt != pos_ && map_[attempt] == Model::kObject;
     if (!collided_) pos_ = attempt;
-    last_obs_ = model_.sample_observation(map_, pos_, env, model_.sensor_of(a), world_seed_);
+    if (model_.mag_obs()) {
+        Rng r(hash_seed(hash_seed(seed_, kMagDrift), (uint64_t)t_));
+        mag_.drift = model_.sample_drift(mag_.drift, r);
+    }
+    last_obs_ = model_.sample_observation(map_, pos_, env, model_.sensor_of(a), world_seed_, &mag_);
 
     const auto t0 = std::chrono::steady_clock::now();
     belief_->update(a, last_obs_, filter_rng_);
@@ -137,6 +150,9 @@ void Episode::record(int action, double c_safe, double c_exp, double c_clear, do
     r.action = action;
     r.true_pos = pos_;
     r.depth = last_obs_.depth;
+    r.mag = last_obs_.mag;
+    r.mag_drift = mag_.drift;
+    r.mag_drift_est = belief_->mag_drift().mean;
 
     double ham = 0, correct = 0;
     for (int k = 0; k < m.num_cells; ++k) {

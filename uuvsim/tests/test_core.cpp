@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "uuv/magnetometer.hpp"
 #include "uuv/belief.hpp"
 #include "uuv/episode.hpp"
 #include "uuv/evaluator.hpp"
@@ -1361,7 +1362,133 @@ static void test_seabed() {
     }
 }
 
+static void test_magnetometer() {
+    std::printf("magnetometer\n");
+    Config c;  // sparse world, default mission layout
+    c.n = 20;
+    c.q = {0.9, 0.05, 0.05};
+    c.mission = true;
+    c.area_r0 = 13, c.area_r1 = 16, c.area_c0 = 3, c.area_c1 = 16;
+    c.world_mines = 4, c.world_objects = 8, c.world_mines_in_area = true;
+    c.horizon = 30;
+    c.particles = 64;
+    Config on = c;
+    on.mag_map = on.mag_mines = true;
+    {  // off: no reading; on: same world and same sonar readings
+        Episode a(c, "factored", "random", 3), b(on, "factored", "random", 3);
+        CHECK(std::isnan(a.last_obs().mag), "reading without the magnetometer");
+        CHECK(!std::isnan(b.last_obs().mag), "no reading with the magnetometer");
+        CHECK(a.true_map() == b.true_map(), "the magnetometer changed the mine map");
+        for (int t = 0; t < 10; ++t) {
+            a.step_with(t % 9), b.step_with(t % 9);
+            CHECK(a.true_pos() == b.true_pos() && a.last_obs().y == b.last_obs().y, "the magnetometer changed step %d", t);
+        }
+    }
+    {  // background: sd close to mag_map_sd, differs between episodes
+        double v = 0;
+        int cnt = 0;
+        for (int s = 0; s < 40; ++s) {
+            Config e = on;
+            e.mag_seed = s;
+            const Model m(e);
+            for (int k = 0; k < m.num_cells; ++k) v += m.mag_map(k) * m.mag_map(k), ++cnt;
+        }
+        const double sd = std::sqrt(v / cnt);
+        CHECK(std::abs(sd - on.mag_map_sd) < 0.15 * on.mag_map_sd, "background sd %.1f nT, not %.1f", sd, on.mag_map_sd);
+    }
+    {  // dipole straight below, tiny cells: 100 (3 cos^2 - 1) M / h^3 nT, cos = down part of Earth's field
+        Config e = on;
+        e.cell_m = 1e-3;
+        const Model m(e);
+        const double cos2 = 2500.0 / (18.0 * 18 + 16 + 2500);
+        const double want = 100.0 * (3 * cos2 - 1) * e.mag_moment_mine / std::pow(e.mag_height, 3);
+        for (const auto& f : m.mag_footprint(210))
+            if (f.cell == 210) CHECK(std::abs(f.g * e.mag_moment_mine - want) < 0.01 * want, "dipole %.2f, not %.2f nT", f.g * e.mag_moment_mine, want);
+    }
+    {  // likelihood: integrates to 1 over the reading, and matches the sampler
+        const Model m(on);
+        const int q = 210;
+        std::vector<double> cells((size_t)m.mag_slots() * m.L);
+        for (int s = 0; s < m.mag_slots(); ++s)
+            for (int l = 0; l < m.L; ++l) cells[s * m.L + l] = m.prior()[l];
+        const MagDrift d{5.0, 100.0};
+        double Z = 0, mean = 0, sq = 0;
+        for (double z = -499.75; z < 500; z += 0.5) {
+            MagPosterior p;
+            mag_eval(m, q, m.mag_map(q) + z, cells.data(), d, 4, p);
+            // without the flat outlier part, which is exactly mag_outlier over this range
+            const double f = (p.lik - on.mag_outlier / 1000.0) * 0.5 / (1 - on.mag_outlier);
+            Z += f, mean += f * z, sq += f * z * z;
+        }
+        CHECK(std::abs(Z - 1) < 0.01, "likelihood integrates to %.4f", Z);
+        Rng r(5);
+        double ms = 0, ss = 0;
+        const int N = 40000;
+        for (int i = 0; i < N; ++i) {
+            const auto map = m.sample_map(r);
+            const double z = m.sample_mag(q, m.sample_moments(map, r), 5.0 + 10.0 * r.normal(), r) - m.mag_map(q);
+            ms += z / N, ss += z * z / N;
+        }
+        const double s1 = std::sqrt(sq - mean * mean), s2 = std::sqrt(ss - ms * ms);
+        CHECK(std::abs(mean - ms) < 1.0 && std::abs(s1 - s2) < 0.05 * s2, "model %.1f +- %.1f, sampler %.1f +- %.1f nT", mean, s1, ms, s2);
+    }
+    // Filters against the exact belief on a tiny grid. With the kernel cut to
+    // the UUV's own cell the cells stay independent given the path, so the rbpf
+    // must converge to the exact belief. With the full kernel it is approximate.
+    for (const int range : {0, 3}) {
+        Config e = tiny(false);
+        e.boundary = "water";
+        e.q = {0.9, 0.1};
+        e.particles = 4000;
+        e.mag_map = e.mag_mines = true;
+        e.mag_range = range;
+        if (!range) e.mag_drift_sd = 0;  // the exact belief merges the drifts of paths that meet
+        const Model m(e);
+        double pos_err = 0, cell_err = 0, pos_gain = 0;
+        int cnt = 0;
+        for (int ep = 0; ep < 5; ++ep) {
+            auto ex = make_belief("exact", m, e.p0), pf = make_belief("rbpf", m, e.p0), no = make_belief("exact", m, e.p0);
+            Rng rng(100 + ep), frng(200 + ep);
+            const auto map = m.sample_map(rng);
+            MagTruth truth;
+            truth.moments = m.sample_moments(map, rng);
+            int pos = e.p0;
+            for (int t = 0; t < 10; ++t, ++cnt) {
+                const int a = rng.below(m.active_actions());
+                pos = m.sample_next(pos, a, rng);
+                truth.drift = m.sample_drift(truth.drift, rng);
+                Obs y = m.sample_observation(map, pos, rng, 0, 0, &truth);
+                ex->update(a, y, frng), pf->update(a, y, frng);
+                y.mag = std::nan("");
+                no->update(a, y, frng);
+                pos_err += tv(ex->pos_marginal(), pf->pos_marginal());
+                cell_err += max_abs_diff(ex->cell_marginals(), pf->cell_marginals());
+                pos_gain += tv(ex->pos_marginal(), no->pos_marginal());
+            }
+        }
+        std::printf("    kernel %d: rbpf vs exact, position %.4f, worst cell %.4f; the reading moves the position belief by %.4f\n",
+                    range, pos_err / cnt, cell_err / cnt, pos_gain / cnt);
+        CHECK(pos_err / cnt < (range ? 0.08 : 0.03), "kernel %d: position error %g", range, pos_err / cnt);
+        CHECK(range || cell_err / cnt < 0.03, "kernel 0: cell error %g", cell_err / cnt);
+        CHECK(pos_gain / cnt > 0.1, "kernel %d: the reading has no effect on the position (%g)", range, pos_gain / cnt);
+    }
+    for (const char* fil : {"rbpf", "factored"})  // episodes, every planner that simulates readings
+        for (const char* pol : {"random", "greedy", "dest", "abstract"}) {
+            Config e = on;
+            e.horizon = 6;
+            e.shield_delta = 0.02;
+            e.dest_horizon = 10, e.dest_samples = 1, e.abs_sims = 20, e.abs_scenarios = 2;
+            Episode ep(e, fil, pol, 2), ep2(e, fil, pol, 2);
+            ep.run(), ep2.run();
+            bool ok = true;
+            for (const auto& rec : ep.log()) ok = ok && std::isfinite(rec.msee_pos) && std::isfinite(rec.H_fact) && std::isfinite(rec.mag);
+            CHECK(ok, "%s/%s: NaN in the log with the magnetometer", fil, pol);
+            CHECK(ep.path() == ep2.path(), "%s/%s: same seed, different run", fil, pol);
+        }
+}
+
 int main() {
+    test_magnetometer();
     test_seabed();
     test_model();
     test_known_position_agreement();

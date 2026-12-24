@@ -117,6 +117,34 @@ struct Config {
     double depth_max = 40.0;
     double depth_sigma = 1.0;
 
+    // ==== NV magnetometer (magnetometer.hpp) ====
+    // Either switch adds one field-strength reading (nT) to every observation.
+    //   mag_map    the background varies over the grid and the agent carries a
+    //              map of it (synthetic, one per episode seed): a position fix
+    //   mag_mines  mines and objects are magnetic dipoles that change the reading
+    // Placeholders, not data from a real device or real mines: mag_moment_*,
+    // mag_height, mag_map_*, mag_drift_tau. From the nvmag simulation:
+    //   mag_sigma     its white noise averages to about 1 nT over a 3 s cell
+    //                 crossing (5 m at 1.5 m/s); 2 leaves room for map error
+    //   mag_drift_sd  its bias magnet drifts 60 nT/K as a vector, about 35 nT/K
+    //                 rms along the field, times 1.5 K of warming
+    bool mag_map = false;
+    bool mag_mines = false;
+    long long mag_seed = -1;           // background map; < 0: from the episode seed (own stream)
+    double cell_m = 5.0;               // cell size in metres (only the magnetometer uses it)
+    double mag_height = 5.0;           // height above the mines, metres
+    double mag_moment_mine = 100.0;    // A m^2
+    double mag_moment_object = 50.0;   // the largest; an object's own is uniform in [0, this]
+    double mag_object_none = 0.5;      // P(an object isn't magnetic)
+    int mag_range = 3;                 // cells; dipoles further away are left out (world and agent)
+    double mag_map_sd = 50.0;          // background variation, nT
+    double mag_map_scale = 40.0;       // its typical wavelength, metres
+    double mag_sigma = 2.0;            // white noise per reading, nT
+    double mag_drift_sd = 50.0;        // long-run sd of the drift, nT (0 at launch)
+    double mag_drift_tau = 60.0;       // its time constant, steps
+    double mag_outlier = 0.001;        // filter: P(a reading is useless), so one reading can't decide alone
+    int mag_exact = 4;                 // rbpf: cells per reading whose labels are enumerated (factored: at most 2)
+
     // ==== stage cost (paper eq. 21) ====
     double d_min = 1.0;
     double lambda_exp = 5.0;

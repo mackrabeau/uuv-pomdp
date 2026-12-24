@@ -48,6 +48,22 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "depth_obs") { c.depth_obs = (val == "1" || val == "true"); if (c.depth_obs) c.seabed = true; return true; }
     if (key == "depth_max") return D(c.depth_max);
     if (key == "depth_sigma") return D(c.depth_sigma);
+    if (key == "mag_map") { c.mag_map = (val == "1" || val == "true"); return true; }
+    if (key == "mag_mines") { c.mag_mines = (val == "1" || val == "true"); return true; }
+    if (key == "mag_seed") { c.mag_seed = std::stoll(val); return true; }
+    if (key == "cell_m") return D(c.cell_m);
+    if (key == "mag_height") return D(c.mag_height);
+    if (key == "mag_moment_mine") return D(c.mag_moment_mine);
+    if (key == "mag_moment_object") return D(c.mag_moment_object);
+    if (key == "mag_object_none") return D(c.mag_object_none);
+    if (key == "mag_range") return I(c.mag_range);
+    if (key == "mag_map_sd") return D(c.mag_map_sd);
+    if (key == "mag_map_scale") return D(c.mag_map_scale);
+    if (key == "mag_sigma") return D(c.mag_sigma);
+    if (key == "mag_drift_sd") return D(c.mag_drift_sd);
+    if (key == "mag_drift_tau") return D(c.mag_drift_tau);
+    if (key == "mag_outlier") return D(c.mag_outlier);
+    if (key == "mag_exact") return I(c.mag_exact);
     if (key == "inspect") { c.inspect = (val == "1" || val == "true"); return true; }
     if (key == "id_radius") return I(c.id_radius);
     if (key == "id_acc") return D(c.id_acc);

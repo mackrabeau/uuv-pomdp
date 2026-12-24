@@ -73,6 +73,9 @@ py::dict log_to_dict(const std::vector<StepRecord>& log) {
     d["area_accuracy"] = col([](const StepRecord& r) { return r.area_accuracy; });
     d["choice"] = col([](const StepRecord& r) { return r.choice; });
     d["depth"] = col([](const StepRecord& r) { return r.depth; });
+    d["mag"] = col([](const StepRecord& r) { return r.mag; });
+    d["mag_drift"] = col([](const StepRecord& r) { return r.mag_drift; });
+    d["mag_drift_est"] = col([](const StepRecord& r) { return r.mag_drift_est; });
     return d;
 }
 
@@ -162,6 +165,22 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("depth_obs", &Config::depth_obs)
         .def_readwrite("depth_max", &Config::depth_max)
         .def_readwrite("depth_sigma", &Config::depth_sigma)
+        .def_readwrite("mag_map", &Config::mag_map)
+        .def_readwrite("mag_mines", &Config::mag_mines)
+        .def_readwrite("mag_seed", &Config::mag_seed)
+        .def_readwrite("cell_m", &Config::cell_m)
+        .def_readwrite("mag_height", &Config::mag_height)
+        .def_readwrite("mag_moment_mine", &Config::mag_moment_mine)
+        .def_readwrite("mag_moment_object", &Config::mag_moment_object)
+        .def_readwrite("mag_object_none", &Config::mag_object_none)
+        .def_readwrite("mag_range", &Config::mag_range)
+        .def_readwrite("mag_map_sd", &Config::mag_map_sd)
+        .def_readwrite("mag_map_scale", &Config::mag_map_scale)
+        .def_readwrite("mag_sigma", &Config::mag_sigma)
+        .def_readwrite("mag_drift_sd", &Config::mag_drift_sd)
+        .def_readwrite("mag_drift_tau", &Config::mag_drift_tau)
+        .def_readwrite("mag_outlier", &Config::mag_outlier)
+        .def_readwrite("mag_exact", &Config::mag_exact)
         .def_readwrite("slip", &Config::slip)
         .def_readwrite("eps", &Config::eps)
         .def_readwrite("p0", &Config::p0)
@@ -253,7 +272,9 @@ PYBIND11_MODULE(_core, mod) {
                                   "abs_regions_k", "abs_ucb_c", "abs_reloc", "abs_commit", "abs_shield_paths", "dest_base",
                                   "abs_inspect_cluster", "abs_reloc_hpos", "inspect", "id_radius", "id_acc",
                                   "seabed", "seabed_seed", "depth_shore", "depth_deep", "depth_relief", "depth_obs",
-                                  "depth_max", "depth_sigma"})
+                                  "depth_max", "depth_sigma",
+                                  "mag_map", "mag_mines", "mag_seed", "cell_m", "mag_height", "mag_moment_mine", "mag_moment_object", "mag_object_none",
+                                  "mag_range", "mag_map_sd", "mag_map_scale", "mag_sigma", "mag_drift_sd", "mag_drift_tau", "mag_outlier", "mag_exact"})
                 d[k] = o.attr(k);
             d["info"] = c.info == InfoMeasure::Rao ? "rao" : c.info == InfoMeasure::Mine ? "mine" : "shannon";
             return d;
@@ -324,14 +345,16 @@ PYBIND11_MODULE(_core, mod) {
              "kind: 'exact' | 'factored' | 'rbpf'")
         .def("update",
              [](PyBelief& pb, int a, py::array_t<int8_t, py::array::c_style | py::array::forcecast> y, int pos_hint,
-                double depth) {
+                double depth, double mag) {
                  Obs o = make_obs(*pb.model, y, pos_hint);
                  o.sensor = pb.model->sensor_of(a);  // the inspect action reads the identification sensor
                  o.depth = depth;
+                 o.mag = mag;
                  pb.b->update(a, o, pb.rng);
              },
              py::arg("action"), py::arg("y"), py::arg("pos_hint") = -1, py::arg("depth") = std::nan(""),
-             "depth: depth reading in metres (cfg.depth_obs), NaN = none")
+             py::arg("mag") = std::nan(""),
+             "depth: depth reading in metres (cfg.depth_obs), mag: magnetometer reading in nT, NaN = none")
         .def("pos_marginal", [](const PyBelief& pb) { return grid(pb.b->pos_marginal(), pb.model->n); })
         .def("cell_marginals",
              [](const PyBelief& pb) { return grid(pb.b->cell_marginals(), pb.model->n, pb.model->L); })
@@ -412,6 +435,13 @@ PYBIND11_MODULE(_core, mod) {
                 std::copy(m.seabed().begin(), m.seabed().end(), a.mutable_data());
                 return a;
             }, "this episode's seabed, depth in metres (n, n); NaN without cfg.seabed")
+        .def_property_readonly("mag_background", [](const Episode& e) {
+                const Model& m = e.model();
+                py::array_t<double> a({m.n, m.n});
+                std::fill(a.mutable_data(), a.mutable_data() + m.num_cells, std::nan(""));
+                std::copy(m.mag_background().begin(), m.mag_background().end(), a.mutable_data());
+                return a;
+            }, "this episode's magnetic map in nT (n, n); NaN without the magnetometer")
         .def_property_readonly("seabed_seed", [](const Episode& e) { return e.model().cfg().seabed_seed; })
         .def_property_readonly("done", &Episode::done)
         .def_property_readonly("complete", &Episode::complete)

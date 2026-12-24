@@ -20,6 +20,8 @@ struct StepRecord {
     int action = -1;          // action taken at t-1 -> t (-1 at t=0)
     int true_pos = 0;
     double depth = 0;         // depth reading at this step (metres); NaN without depth_obs
+    double mag = 0;           // magnetometer reading (nT); NaN without mag_map / mag_mines
+    double mag_drift = 0, mag_drift_est = 0;  // true drift and the filter's mean (nT)
     // boundary = "unknown": min over the true position and every position with
     // belief mass of (edge_distance - r). < 0: the window edge was within sensor
     // range, so the run is no longer exact Z^2. Large positive under other boundaries
@@ -113,6 +115,7 @@ private:
     std::vector<int> path_;
     std::vector<StepRecord> log_;
     Obs last_obs_;
+    MagTruth mag_;
     void score_gospa();
     GospaOptions gospa_;
     std::vector<GospaScore> gospa_scores_;

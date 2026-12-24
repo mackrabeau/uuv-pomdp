@@ -1,4 +1,5 @@
 #include "uuv/belief.hpp"
+#include "uuv/magnetometer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -37,6 +38,8 @@ struct Scratch {
     std::vector<double> pred, w, D;
     std::vector<int> supp, touched;
     std::vector<char> tmark;
+    std::vector<double> local;       // label probabilities per magnetometer kernel slot
+    std::vector<MagPosterior> mag;   // per candidate position
     void ensure(int nc, int L) {
         if ((int)pred.size() < nc) pred.resize(nc, 0.0);
         if ((int)tmark.size() < nc) tmark.resize(nc, 0);
@@ -61,6 +64,37 @@ inline bool cell_posterior(const Model& m, int o, int rv, const double* b, doubl
     for (int l = 0; l < m.L; ++l) out[l] /= s;
     return true;
 }
+
+// label probabilities under the magnetometer's kernel at position q, from the
+// map `cells` (cell `ocell` replaced by `ob`), after the sonar reading y if given
+const double* mag_cells(const Model& m, int q, const double* cells, const Obs* y, int ocell, const double* ob) {
+    const int L = m.L;
+    auto& buf = scratch(m.num_cells, L).local;
+    buf.resize((size_t)m.mag_slots() * L + 1);
+    for (const auto& f : m.mag_footprint(q)) {
+        const double* b = f.cell == ocell ? ob : &cells[f.cell * L];
+        std::copy(b, b + L, &buf[f.slot * L]);
+    }
+    if (!y || !m.mag_slots()) return buf.data();
+    double post[8];
+    for (const auto& fe : m.footprint(q, y->sensor)) {
+        const int rv = y->y[fe.off], slot = m.mag_slot(fe.off);
+        if (rv < 0 || slot < 0) continue;
+        if (cell_posterior(m, fe.off, rv, &buf[slot * L], post)) std::copy(post, post + L, &buf[slot * L]);
+    }
+    return buf.data();
+}
+
+// running mean and variance of a mixture of Gaussians
+struct Mix {
+    double w = 0, a = 0, b = 0;
+    void add(double v, const MagDrift& d) { w += v, a += v * d.mean, b += v * (d.mean * d.mean + d.var); }
+    MagDrift get() const {
+        if (w <= 0) return {};
+        const double mu = a / w;
+        return {mu, std::max(0.0, b / w - mu * mu)};
+    }
+};
 
 }  // namespace
 
@@ -248,7 +282,7 @@ double FactoredBelief::safety(int a) const {
     return c + m.effort(a);
 }
 
-double FactoredBelief::likelihood(int q, const Obs& y, bool ignore_mask) const {
+double FactoredBelief::likelihood(int q, const Obs& y, bool ignore_mask, const MagDrift& d, MagPosterior* mag) const {
     const Model& m = *m_;
     if (y.pos_hint >= 0 && q != y.pos_hint) return 0.0;
     if (!ignore_mask && m.mask(q, y.sensor) != y.mask) return 0.0;
@@ -260,6 +294,10 @@ double FactoredBelief::likelihood(int q, const Obs& y, bool ignore_mask) const {
         double s = 0;
         for (int l = 0; l < m.L; ++l) s += m.rho(fe.off, l, rv) * b[l];
         lik *= s;
+    }
+    if (mag && lik > 0) {
+        mag_eval(m, q, y.mag, mag_cells(m, q, cells_.data(), &y, -1, nullptr), d, std::min(2, m.cfg().mag_exact), *mag);
+        lik *= mag->lik;
     }
     return lik;
 }
@@ -294,11 +332,14 @@ void FactoredBelief::update(int a, const Obs& y, Rng&) {
     // weight by the predictive likelihood of y at each candidate position
     const int ns = (int)S.supp.size();
     S.w.resize(ns);
+    const bool has_mag = m.mag_obs() && !std::isnan(y.mag);
+    if (m.mag_obs()) drift_ = m.predict_drift(drift_);
+    if (has_mag && (int)S.mag.size() < ns) S.mag.resize(ns);
     auto weigh = [&](bool ignore) {
         double Z = 0;
         for (int i = 0; i < ns; ++i) {
             const int q = S.supp[i];
-            S.w[i] = S.pred[q] * likelihood(q, y, ignore);
+            S.w[i] = S.pred[q] * likelihood(q, y, ignore, drift_, has_mag ? &S.mag[i] : nullptr);
             Z += S.w[i];
         }
         return Z;
@@ -336,6 +377,18 @@ void FactoredBelief::update(int a, const Obs& y, Rng&) {
                 double* D = &S.D[fe.cell * L];
                 for (int l = 0; l < L; ++l) D[l] += wq * (post[l] - b[l]);
             }
+            if (!has_mag) continue;
+            // the magnetometer moves the cell on from its value after the sonar
+            const MagPosterior& mp = S.mag[i];
+            const double* before = mag_cells(m, S.supp[i], cells_.data(), &y, -1, nullptr);
+            for (int j = 0; j < mp.count; ++j) {
+                if (!S.tmark[mp.cell[j]]) {
+                    S.tmark[mp.cell[j]] = 1;
+                    S.touched.push_back(mp.cell[j]);
+                }
+                for (int l = 0; l < L; ++l)
+                    S.D[mp.cell[j] * L + l] += wq * (mp.post[j][l] - before[mp.slot[j] * L + l]);
+            }
         }
     }
     for (int k : S.touched) {
@@ -361,6 +414,13 @@ void FactoredBelief::update(int a, const Obs& y, Rng&) {
         sumG_ += G_[k];
         sumC_ += C_[k];
         S.tmark[k] = 0;
+    }
+
+    if (has_mag && use_obs) {
+        Mix d;
+        for (int i = 0; i < ns; ++i)
+            if (S.w[i] > 0) d.add(S.w[i], S.mag[i].drift);
+        drift_ = d.get();
     }
 
     // new position marginal
@@ -398,12 +458,29 @@ Obs FactoredBelief::sample_observation(int a, Rng& rng) const {
     o.sensor = m.sensor_of(a);
     o.mask = m.mask(p2, o.sensor);
     if (m.cfg().known_position) o.pos_hint = p2;
+    thread_local std::vector<int> labels;  // per magnetometer slot, -1 = not drawn
+    labels.assign(m.mag_slots(), -1);
     for (const auto& fe : m.footprint(p2, o.sensor)) {
         const int l = rng.categorical(&cells_[fe.cell * m.L], m.L);
+        if (m.mag_slots() && m.mag_slot(fe.off) >= 0) labels[m.mag_slot(fe.off)] = l;
         o.y[fe.off] = (int8_t)rng.categorical(m.rho_row(fe.off, l), m.L);
     }
     for (int off : m.outside(p2, o.sensor)) o.y[off] = (int8_t)rng.categorical(m.outside_obs_dist(off), m.L);
     if (m.depth_obs()) o.depth = m.sample_depth(p2, rng);
+    if (m.mag_obs()) {
+        const MagDrift d = m.predict_drift(drift_);
+        o.mag = m.mag_map(p2) + d.mean;
+        double var = m.cfg().mag_sigma * m.cfg().mag_sigma + m.mag_map_var(p2) + d.var;
+        for (const auto& f : m.mag_footprint(p2)) {
+            // the label the sonar reading was drawn from where it saw the cell
+            const int l = labels[f.slot] >= 0 ? labels[f.slot] : rng.categorical(&cells_[f.cell * m.L], m.L);
+            if (l == 0) continue;
+            const double mu = m.mag_mean(l) * f.g;
+            o.mag += mu;
+            var += m.mag_m2(l) * f.e2 - mu * mu;
+        }
+        o.mag += std::sqrt(var) * rng.normal();
+    }
     return o;
 }
 
@@ -440,6 +517,7 @@ ExactBelief::ExactBelief(const Model& m, int p0) : m_(&m) {
         for (int k = 0; k < nc; ++k) pr *= m.cell_prior(k)[maps_[(size_t)id * nc + k]];
         B_[(size_t)id * nc + p0] = pr;
     }
+    if (m.mag_obs()) D_.assign(B_.size(), {});
     marginals();
 }
 
@@ -447,6 +525,7 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
     const Model& m = *m_;
     const int nc = m.num_cells;
     std::vector<double> P(B_.size(), 0.0);
+    std::vector<Mix> mix(D_.size());
     for (int id = 0; id < num_maps_; ++id) {
         const double* b = &B_[(size_t)id * nc];
         double* pr = &P[(size_t)id * nc];
@@ -455,10 +534,21 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
             if (b[p] == 0.0) continue;
             for (const auto& t : m.trans(p, a)) {
                 const bool blocked = m.blocks() && t.pos != p && M[t.pos] == Model::kObject;
-                pr[blocked ? p : t.pos] += b[p] * t.prob;
+                const int q = blocked ? p : t.pos;
+                pr[q] += b[p] * t.prob;
+                if (!mix.empty()) mix[(size_t)id * nc + q].add(b[p] * t.prob, D_[(size_t)id * nc + p]);
             }
         }
     }
+    const bool has_mag = m.mag_obs() && !std::isnan(y.mag);
+    for (size_t s = 0; s < mix.size(); ++s) D_[s] = m.predict_drift(mix[s].get());
+    // the reading given the whole map: one Gaussian, plus the outlier term
+    std::vector<double> onehot((size_t)m.mag_slots() * m.L + 1);
+    auto mag_state = [&](int id, int p, MagPosterior& mp) {
+        std::fill(onehot.begin(), onehot.end(), 0.0);
+        for (const auto& f : m.mag_footprint(p)) onehot[f.slot * m.L + maps_[(size_t)id * nc + f.cell]] = 1.0;
+        mag_eval(m, p, y.mag, onehot.data(), D_[(size_t)id * nc + p], 0, mp);
+    };
     auto weigh = [&](bool ignore, std::vector<double>& out) {
         double Z = 0;
         for (int p = 0; p < nc; ++p) {
@@ -478,6 +568,11 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
                     if (rv < 0) continue;
                     lik *= m.rho(fe.off, M[fe.cell], rv);
                 }
+                if (has_mag) {
+                    MagPosterior mp;
+                    mag_state(id, p, mp);
+                    lik *= mp.lik;
+                }
                 v = prior_v * lik;
                 Z += v;
             }
@@ -486,10 +581,12 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
     };
     std::vector<double> post(B_.size());
     double Z = weigh(false, post);
+    bool use_obs = true;
     if (Z <= 0) {
         ++fallbacks_;
         Z = weigh(true, post);
         if (Z <= 0) {
+            use_obs = false;
             post = P;
             Z = 0;
             for (double v : post) Z += v;
@@ -497,7 +594,20 @@ void ExactBelief::update(int a, const Obs& y, Rng&) {
     }
     for (auto& v : post) v /= Z;
     B_.swap(post);
+    if (has_mag && use_obs)
+        for (size_t s = 0; s < B_.size(); ++s) {
+            if (B_[s] <= 0) continue;
+            MagPosterior mp;
+            mag_state(int(s / nc), int(s % nc), mp);
+            D_[s] = mp.drift;
+        }
     marginals();
+}
+
+MagDrift ExactBelief::mag_drift() const {
+    Mix d;
+    for (size_t s = 0; s < D_.size(); ++s) d.add(B_[s], D_[s]);
+    return d.get();
 }
 
 double ExactBelief::expect_next(const Model& m, int a, const CellFn& f) const {
@@ -556,6 +666,7 @@ RBPFBelief::RBPFBelief(const Model& m, int p0, int K) : m_(&m), K_(K) {
     w_.assign(K, 1.0 / K);
     const int stride = m.num_cells * m.L;
     maps_.resize((size_t)K * stride);
+    drift_.assign(K, {});
     for (int i = 0; i < K; ++i)
         for (int k = 0; k < m.num_cells; ++k)
             for (int l = 0; l < m.L; ++l) maps_[(size_t)i * stride + k * m.L + l] = m.cell_prior(k)[l];
@@ -575,6 +686,11 @@ double RBPFBelief::likelihood(int i, int q, const Obs& y, bool ignore_mask, int 
         for (int l = 0; l < m.L; ++l) s += m.rho(fe.off, l, rv) * b[l];
         lik *= s;
     }
+    if (m.mag_obs() && !std::isnan(y.mag) && lik > 0) {
+        MagPosterior mp;
+        mag_eval(m, q, y.mag, mag_cells(m, q, map, &y, ocell, ob), drift_[i], m.cfg().mag_exact, mp);
+        lik *= mp.lik;
+    }
     return lik;
 }
 
@@ -584,6 +700,9 @@ void RBPFBelief::update(int a, const Obs& y, Rng& rng) {
     const int stride = m.num_cells * L;
     // up to 9 attempted cells, each split into "moved" / "blocked by object"
     constexpr int C = 2 * Model::num_actions;
+    const bool has_mag = m.mag_obs() && !std::isnan(y.mag);
+    if (m.mag_obs())
+        for (auto& d : drift_) d = m.predict_drift(d);
 
     // Candidate outcomes per particle: (next position, attempted cell c,
     // blocked?). Sampling the attempted cell keeps the map Rao-Blackwellized:
@@ -692,6 +811,11 @@ void RBPFBelief::update(int a, const Obs& y, Rng& rng) {
             if (cell_posterior(m, fe.off, rv, b, post))
                 for (int l = 0; l < L; ++l) b[l] = post[l];
         }
+        if (!has_mag) continue;
+        MagPosterior mp;  // on the map after the sonar
+        mag_eval(m, q, y.mag, mag_cells(m, q, map, nullptr, -1, nullptr), drift_[i], m.cfg().mag_exact, mp);
+        for (int j = 0; j < mp.count; ++j) std::copy(mp.post[j], mp.post[j] + L, &map[mp.cell[j] * L]);
+        drift_[i] = mp.drift;
     }
     if (W <= 0) {
         for (auto& v : w_) v = 1.0 / K_;
@@ -704,18 +828,21 @@ void RBPFBelief::update(int a, const Obs& y, Rng& rng) {
         ++resamples_;
         std::vector<int> npos(K_);
         std::vector<double> nmaps(maps_.size());
+        std::vector<MagDrift> ndrift(K_);
         const double step = 1.0 / K_;
         double u = rng.uniform() * step, cum = w_[0];
         int j = 0;
         for (int i = 0; i < K_; ++i) {
             while (u > cum && j < K_ - 1) cum += w_[++j];
             npos[i] = pos_[j];
+            ndrift[i] = drift_[j];
             std::copy(maps_.begin() + (size_t)j * stride, maps_.begin() + (size_t)(j + 1) * stride,
                       nmaps.begin() + (size_t)i * stride);
             u += step;
         }
         pos_.swap(npos);
         maps_.swap(nmaps);
+        drift_.swap(ndrift);
         std::fill(w_.begin(), w_.end(), step);
     }
     dirty_ = true;
@@ -740,6 +867,12 @@ int RBPFBelief::sample_state(Rng& rng, std::vector<int8_t>& map) const {
     map.resize(nc);
     for (int k = 0; k < nc; ++k) map[k] = (int8_t)rng.categorical(&cells[(size_t)k * L], L);
     return pos_[i];
+}
+
+MagDrift RBPFBelief::mag_drift() const {
+    Mix d;
+    for (int i = 0; i < K_; ++i) d.add(w_[i], drift_[i]);
+    return d.get();
 }
 
 double RBPFBelief::ess() const {
