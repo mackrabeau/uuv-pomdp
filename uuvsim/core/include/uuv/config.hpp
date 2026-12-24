@@ -133,8 +133,8 @@ struct Config {
     long long mag_seed = -1;           // background map; < 0: from the episode seed (own stream)
     double cell_m = 5.0;               // cell size in metres (only the magnetometer uses it)
     double mag_height = 5.0;           // height above the mines, metres
-    double mag_moment_mine = 100.0;    // A m^2
-    double mag_moment_object = 50.0;   // the largest; an object's own is uniform in [0, this]
+    double mag_moment_mine = 50.0;     // A m^2; test targets in published trials: about 0.1 to 80
+    double mag_moment_object = 25.0;   // the largest; an object's own is uniform in [0, this]
     double mag_object_none = 0.5;      // P(an object isn't magnetic)
     int mag_range = 3;                 // cells; dipoles further away are left out (world and agent)
     double mag_map_sd = 50.0;          // background variation, nT
