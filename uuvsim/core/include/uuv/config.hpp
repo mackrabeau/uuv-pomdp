@@ -25,6 +25,9 @@ struct Config {
     // Default false: objects are passable with a cost (paper eq. 3).
     bool objects_block = false;
     double eps = 0.01;           // confusion-matrix noise
+    // how well the sonar tells mines from objects: 1 = paper Table 1, 0 = not at
+    // all (every contact is only "mine-like"). Detection doesn't change.
+    double sonar_class = 1.0;
     int p0 = 0;                  // start cell index i*n + j (known exactly)
     bool known_position = false; // benchmark switch: true position revealed
     // what the sensor sees beyond the grid edge:
@@ -229,6 +232,10 @@ struct Config {
     int dest_area_targets = 5;
     int dest_frontier_targets = 2;
     bool dest_sweep = true;  // offer the area's sweep lanes as a candidate (ablation switch)
+    // check mine-like contacts with the magnetometer (needs mag_mines): for each
+    // uncleared contact offer the nearby cell where a mine would show up best
+    // instead of the contact's own cell, and wait there in the rollouts
+    bool dest_check = false;
     int dest_base = 0;       // rollout default after the waypoints: 0 base_action, 1 stay, 2 random move (ablation)
 
     // ==== abstract (macro-action) planner ("abstract") ====

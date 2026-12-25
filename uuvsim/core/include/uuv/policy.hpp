@@ -64,7 +64,7 @@ public:
     // q = safety + mean(info cost + beta * future), safe = safety part
     virtual bool last_scores(double* /*q*/, double* /*safe*/) const { return false; }
     // dest / abstract (diagnostics): kind of the winning candidate of the last decision,
-    // dest: 0 single action, 1 go home, 2 area target, 3 sweep, 4 frontier;
+    // dest: 0 single action, 1 go home, 2 area target, 3 sweep, 4 frontier, 5 check a contact;
     // abstract: 1 go home, 5 go region, 6 relocalize, 7 scan (stay), 8 inspect, 9 clear region; -1 otherwise
     virtual int last_choice() const { return -1; }
     virtual void reset() {}

@@ -84,6 +84,7 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "world_objects") return I(c.world_objects);
     if (key == "slip") return D(c.slip);
     if (key == "eps") return D(c.eps);
+    if (key == "sonar_class") return D(c.sonar_class);
     if (key == "p0") return I(c.p0);
     if (key == "known_position") { c.known_position = (val == "1" || val == "true"); return true; }
     if (key == "initial_scan") { c.initial_scan = (val == "1" || val == "true"); return true; }
@@ -127,6 +128,7 @@ inline bool apply_config_arg(Config& c, const std::string& key, const std::strin
     if (key == "dest_area_targets") return I(c.dest_area_targets);
     if (key == "dest_frontier_targets") return I(c.dest_frontier_targets);
     if (key == "dest_sweep") { c.dest_sweep = (val == "1" || val == "true"); return true; }
+    if (key == "dest_check") { c.dest_check = (val == "1" || val == "true"); return true; }
     if (key == "dest_base") return I(c.dest_base);
     if (key == "abs_region") return I(c.abs_region);
     if (key == "abs_sims") return I(c.abs_sims);

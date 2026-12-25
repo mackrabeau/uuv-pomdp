@@ -51,6 +51,7 @@ void Config::validate() const {
     }
     if (slip < 0 || slip >= 1) throw std::invalid_argument("slip must be in [0,1)");
     if (eps < 0 || eps > 1) throw std::invalid_argument("eps must be in [0,1]");
+    if (sonar_class < 0 || sonar_class > 1) throw std::invalid_argument("sonar_class must be in [0,1]");
     if (p0 < 0 || p0 >= n * n) throw std::invalid_argument("p0 out of grid");
     if (beta <= 0 || beta >= 1) throw std::invalid_argument("beta must be in (0,1)");
     if (strike_mine < 0 || strike_obj < 0) throw std::invalid_argument("strike costs must be >= 0");
@@ -99,6 +100,7 @@ void Config::validate() const {
         throw std::invalid_argument("id_radius >= 0, id_acc in (0,1]");
     if (dest_horizon < 1 || dest_samples < 1 || dest_area_targets < 0 || dest_frontier_targets < 0)
         throw std::invalid_argument("dest_horizon, dest_samples >= 1; dest targets >= 0");
+    if (dest_check && !mag_mines) throw std::invalid_argument("dest_check needs mag_mines");
     if (dest_base < 0 || dest_base > 2) throw std::invalid_argument("dest_base must be 0 (base_action), 1 (stay) or 2 (random)");
     if (abs_region < 1 || abs_sims < 1 || abs_scenarios < 1 || abs_depth < 1 || abs_macro_len < 1 || abs_regions_k < 0 || abs_ucb_c < 0)
         throw std::invalid_argument("abs_region, abs_sims, abs_scenarios, abs_depth, abs_macro_len >= 1; abs_regions_k, abs_ucb_c >= 0");
@@ -213,6 +215,11 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
                 p[0] = e * (1 - d);
                 p[1] = ((1 - e) / 2) * (1 - d);
                 p[2] = ((1 + e) / 2) * d + (1 - e) / 2;
+            }
+            if (t > 0 && cfg_.sonar_class < 1) {
+                const double mid = (p[1] + p[2]) / 2;
+                p[1] = mid + cfg_.sonar_class * (p[1] - mid);
+                p[2] = mid + cfg_.sonar_class * (p[2] - mid);
             }
             double s = 0;
             for (int l = 0; l < L; ++l) s += p[l];

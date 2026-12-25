@@ -1448,6 +1448,42 @@ static void test_magnetometer() {
         const double s1 = std::sqrt(sq - mean * mean), s2 = std::sqrt(ss - ms * ms);
         CHECK(std::abs(mean - ms) < 1.0 && std::abs(s1 - s2) < 0.05 * s2, "model %.1f +- %.1f, sampler %.1f +- %.1f nT", mean, s1, ms, s2);
     }
+    // sonar_class only changes which contact label is read, not whether there is one
+    {
+        Config s;
+        s.sonar_class = 0;
+        const Model a(Config{}), m(s);
+        for (int o = 0; o < m.obs_len; ++o) {
+            CHECK(std::abs(m.rho(o, 1, 1) - m.rho(o, 2, 1)) < 1e-12 && std::abs(m.rho(o, 1, 2) - m.rho(o, 2, 2)) < 1e-12,
+                  "sonar_class=0 still separates mines from objects at offset %d", o);
+            for (int t = 0; t < 3; ++t) CHECK(std::abs(m.rho(o, t, 0) - a.rho(o, t, 0)) < 1e-12, "sonar_class changed detection");
+        }
+    }
+    // dest_check: with a sonar that can't classify, dest goes near contacts and resolves some
+    {
+        Config c;
+        c.q = {0.9, 0.05, 0.05};
+        c.stay_no_slip = c.mission = true;
+        c.shield_delta = 0.02;
+        c.r = 8, c.sonar_class = 0, c.mag_range = 2;
+        c.area_r0 = 13, c.area_r1 = 16, c.area_c0 = 3, c.area_c1 = 16;
+        c.world_mines = 4, c.world_objects = 8, c.world_mines_in_area = true;
+        c.known_position = true, c.horizon = 150;
+        c.mag_mines = c.dest_check = true;
+        c.mag_drift_sd = 0;
+        Episode ep(c, "rbpf", "dest", 7);
+        ep.run();
+        int checks = 0, declared = 0;
+        for (const auto& r : ep.log()) checks += r.choice == 5;
+        const auto cells = ep.belief().cell_marginals();
+        for (int k = 0; k < ep.model().num_cells; ++k)
+            declared += ep.true_map()[k] == 1 && cells[k * 3 + 1] >= c.declare_p;
+        CHECK(checks > 0 && declared >= 2, "dest_check: %d check steps, %d of 4 mines declared", checks, declared);
+        c.mag_mines = false;
+        bool threw = false;
+        try { c.validate(); } catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw, "dest_check without mag_mines must be rejected");
+    }
     // Filters against the exact belief on a tiny grid. With the kernel cut to
     // the UUV's own cell the cells stay independent given the path, so the rbpf
     // must converge to the exact belief. With the full kernel it is approximate.

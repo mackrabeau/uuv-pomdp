@@ -28,6 +28,7 @@ public:
         if (m.mission() && !m.area_cells().empty()) {
             deficit_ = -std::log(m.cfg().clear_target) / (double)m.area_cells().size();
             sweep_ = lane_waypoints(m, m.area_r0(), m.area_r1(), m.area_c0(), m.area_c1());
+            if (m.cfg().dest_check) init_check_cells();
         }
     }
     void reset() override { sweep_idx_ = 0; }
@@ -107,9 +108,14 @@ public:
 
         if (m_.mission()) {
             if (!m_.in_home(est)) add_route({nearest_cell(m_, est, m_.home_cells())}, 1);
-            std::vector<int> todo;
-            for (int k : m_.area_cells())
-                if (uncleared(fb, k)) todo.push_back(k);
+            std::vector<int> todo, checks;
+            for (int k : m_.area_cells()) {
+                if (!uncleared(fb, k)) continue;
+                const int t = check_cell(fb, k);
+                if (t >= 0) checks.push_back(t);
+                else todo.push_back(k);
+            }
+            for (int t : spread(checks, c.dest_area_targets)) add_route({t}, 5);
             for (int t : spread(todo, c.dest_area_targets)) add_route({t}, 2);
             // sweep option: the area's lanes from the current lane end on
             // (progress kept across steps; restarts after a full pass)
@@ -122,13 +128,13 @@ public:
         if (c.dest_frontier_targets > 0) {
             std::vector<int> fr;
             for (int k = 0; k < m_.num_cells; ++k)
-                if (!m_.in_area(k) && fb.cell_entropy(k) >= 0.5 * h0_) fr.push_back(k);
+                if (!m_.in_area(k) && unexplored(fb, k)) fr.push_back(k);
             for (int t : spread(fr, c.dest_frontier_targets)) add_route({t}, 4);
         }
 
         // score every candidate with common random numbers
         const uint64_t seed = rng.next();
-        const double I0 = fb.potential();
+        const double I0 = potential(fb);
         int best = -1;
         double bestq = inf;
         for (size_t ci = 0; ci < cands.size(); ++ci) {
@@ -157,6 +163,54 @@ private:
         return pm < m_.cfg().declare_p && -std::log(std::max(1e-300, 1.0 - pm)) > deficit_;
     }
 
+    // cells around each area cell k, best first, by how clearly a mine in k
+    // would show up in one reading: signal^2 / variance
+    void init_check_cells() {
+        const Config& c = m_.cfg();
+        std::vector<std::vector<std::pair<double, int>>> score(m_.num_cells);
+        for (int q = 0; q < m_.num_cells; ++q)
+            for (const MagEntry& f : m_.mag_footprint(q)) {
+                if (f.cell == q || !m_.in_area(f.cell)) continue;
+                const double M = c.mag_moment_mine, s = M * f.g;
+                const double var = c.mag_sigma * c.mag_sigma + m_.mag_map_var(q) + M * M * (f.e2 - f.g * f.g);
+                score[f.cell].push_back({-s * s / var, q});
+            }
+        check_.resize(m_.num_cells);
+        for (int k : m_.area_cells()) {
+            std::sort(score[k].begin(), score[k].end());
+            for (const auto& s : score[k]) check_[k].push_back(s.second);
+        }
+    }
+
+    // where to check cell k from; -1 if k isn't a contact (or dest_check is off)
+    int check_cell(const FactoredBelief& b, int k) const {
+        if (check_.empty()) return -1;
+        if (!contact(b, k)) return -1;
+        for (int q : check_[k])
+            if (!contact(b, q)) return q;
+        return -1;
+    }
+    static bool contact(const FactoredBelief& b, int k) { return b.cell_marginals()[k * b.model().L] < 0.5; }
+
+    // The clearance cost -log(1 - P(mine)) rises until a mine is declared, so a
+    // half-finished check of a real mine looks worse than no check. With
+    // dest_check it stays at its P = 0.5 value until then.
+    double potential(const FactoredBelief& b) const {
+        double I = b.potential();
+        if (check_.empty()) return I;
+        for (int k : m_.area_cells()) {
+            const double pm = b.cell_marginals()[k * m_.L + 1];
+            if (pm > 0.5 && pm < m_.cfg().declare_p) I += m_.cfg().lambda_clear * std::log(2.0 * (1.0 - pm));
+        }
+        return I;
+    }
+
+    // with dest_check a contact counts as explored: only the magnetometer
+    // tells what it is, and outside the area that doesn't matter
+    bool unexplored(const FactoredBelief& b, int k) const {
+        return b.cell_entropy(k) >= 0.5 * h0_ && !(m_.cfg().dest_check && contact(b, k));
+    }
+
     // default behaviour inside rollouts: go home once cleared; else head for
     // the nearest area cell still to clear; else the nearest unexplored cell
     int base_action(const FactoredBelief& b, int* tgt = nullptr) const {
@@ -173,12 +227,16 @@ private:
                 for (int h : m_.home_cells()) consider(h);
                 return step_toward(m_, est, target);
             }
-            for (int k : m_.area_cells())
-                if (uncleared(b, k)) consider(k);
+            for (int k : m_.area_cells()) {
+                if (!uncleared(b, k)) continue;
+                const int t = check_cell(b, k);
+                if (t == est) return m_.stay_action();  // checking
+                consider(t >= 0 ? t : k);
+            }
             if (target >= 0) return step_toward(m_, est, target);
         }
         for (int k = 0; k < m_.num_cells; ++k)
-            if (b.cell_entropy(k) >= 0.5 * h0_) consider(k);
+            if (unexplored(b, k)) consider(k);
         return target >= 0 ? step_toward(m_, est, target) : m_.stay_action();
     }
 
@@ -214,7 +272,7 @@ private:
             const double cs = step == 0 ? first_safe : b.safety(a);
             const Obs y = b.sample_observation(a, r);
             b.update(a, y, r);
-            const double I2 = b.potential();
+            const double I2 = potential(b);
             total += disc * (cs + (I2 - I));
             I = I2;
             if (mission_done(b)) {
@@ -230,6 +288,7 @@ private:
     double h0_;           // prior entropy per cell ("unexplored" threshold = h0_ / 2)
     double deficit_ = 0;  // per-cell share of -log(clear_target)
     std::vector<int> sweep_;
+    std::vector<std::vector<int>> check_;  // dest_check: cells to check each area cell from, best first
     size_t sweep_idx_ = 0;
     int last_choice_ = -1;
     int base_only_ = 0;  // 1 base, 2 base_safe

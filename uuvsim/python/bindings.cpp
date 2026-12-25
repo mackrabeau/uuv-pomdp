@@ -184,6 +184,7 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("mag_exact", &Config::mag_exact)
         .def_readwrite("slip", &Config::slip)
         .def_readwrite("eps", &Config::eps)
+        .def_readwrite("sonar_class", &Config::sonar_class)
         .def_readwrite("p0", &Config::p0)
         .def_readwrite("known_position", &Config::known_position)
         .def_readwrite("d_min", &Config::d_min)
@@ -224,6 +225,7 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("dest_area_targets", &Config::dest_area_targets)
         .def_readwrite("dest_frontier_targets", &Config::dest_frontier_targets)
         .def_readwrite("dest_sweep", &Config::dest_sweep)
+        .def_readwrite("dest_check", &Config::dest_check)
         .def_readwrite("dest_base", &Config::dest_base)
         .def_readwrite("abs_inspect_cluster", &Config::abs_inspect_cluster)
         .def_readwrite("abs_reloc_hpos", &Config::abs_reloc_hpos)
@@ -262,14 +264,14 @@ PYBIND11_MODULE(_core, mod) {
         .def("to_dict", [](const Config& c) {
             py::object o = py::cast(c);
             py::dict d;
-            for (const char* k : {"n", "r", "L", "q", "slip", "eps", "p0", "known_position", "d_min", "lambda_exp",
+            for (const char* k : {"n", "r", "L", "q", "slip", "eps", "sonar_class", "p0", "known_position", "d_min", "lambda_exp",
                                   "lambda_mine", "lambda_obj", "strike_mine", "strike_obj", "stay_no_slip", "objects_block", "safety_eval", "shield_delta", "beta", "horizon", "particles", "resample_threshold",
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
                                   "pw_k", "pw_alpha", "rollout_eps", "threads", "eval", "value_net", "boundary", "initial_scan", "safe_launch", "world_q",
                                   "world_mines", "world_objects", "world_mines_in_area", "world_scale", "mcts_cc", "cc_budget", "path_risk_weight", "path_block",
                                   "mission", "home_size", "home_r0", "home_c0", "area_r0", "area_r1", "area_c0", "area_c1", "clear_target",
                                   "declare_p", "lambda_clear", "lambda_move", "mission_reward", "dest_horizon", "dest_samples",
-                                  "dest_area_targets", "dest_frontier_targets", "dest_sweep", "abs_region", "abs_sims", "abs_scenarios", "abs_depth", "abs_macro_len",
+                                  "dest_area_targets", "dest_frontier_targets", "dest_sweep", "dest_check", "abs_region", "abs_sims", "abs_scenarios", "abs_depth", "abs_macro_len",
                                   "abs_regions_k", "abs_ucb_c", "abs_reloc", "abs_commit", "abs_shield_paths", "dest_base",
                                   "abs_inspect_cluster", "abs_reloc_hpos", "inspect", "id_radius", "id_acc",
                                   "seabed", "seabed_seed", "depth_shore", "depth_deep", "depth_relief", "depth_obs",

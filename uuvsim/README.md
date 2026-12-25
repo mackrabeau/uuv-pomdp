@@ -332,6 +332,33 @@ the drift with a Kalman filter. Approximations:
   fresh noise at every reading.
 * `exact` merges the drifts of paths that meet in one state.
 
+### Separate ranges: spot a contact, then check it
+
+By default the sonar tells mines from objects well up close, so the
+magnetometer adds little. The `mlo` setup separates the two sensors:
+
+* `r=8`: the sonar reaches 40 m (5 m cells). Published side-scan figures are
+  [30 to 50 m](https://dsiac.dtic.mil/articles/synthetic-aperture-sonar-improved-technology-for-improved-mine-hunting)
+  for fine detail and
+  [up to 80 m per side](https://hii.com/wp-content/uploads/2023/03/REMUS-100M-3-31-22_web.pdf)
+  on a REMUS 100M.
+* `sonar_class=0`: the sonar detects contacts but can't tell a mine from an
+  object (`1`, the default, is the full classification of the paper's table).
+* `mag_range=2`: dipoles count to 10 m. The signal of the default mine is
+  clear only from a neighbouring cell or right above it.
+
+`dest_check=true` lets `dest` choose to go next to a contact and take readings
+until it knows what it is. It never has to: checks compete with every other
+option.
+
+The sonar here looks in all directions; a real side-scan has a gap below the
+vehicle. Entering a mine's cell still counts as a strike, so the vehicle checks
+from the side instead of flying over.
+
+```
+python uuvsim/scripts/mag_runs.py --setup mlo --boundary water --variants map both check
+```
+
 Not modelled: the vehicle's own magnetism, dropouts, tides, magnetic storms.
 
 ```

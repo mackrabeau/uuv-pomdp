@@ -10,6 +10,9 @@
                   move. Area and true map: apply_mission_defaults
     hunt          mission + "inspect" action: identification sensor, radius 1,
                   99 % accurate
+    mlo           mission at 5 m cells with separate sensor ranges, for the
+                  magnetometer: the sonar finds contacts to 40 m but can't tell
+                  mines from objects; dipoles count to 10 m. Same area as mission
 
 Not in SETUPS (geometry depends on its arguments): make_z2(horizon, ...) builds
 the infinite-grid setup (boundary="unknown", clearance mission, uniform agent
@@ -30,6 +33,9 @@ SETUPS = {
     "sparse-block": {**COMMON, "q": [0.9, 0.05, 0.05], "objects_block": True},
     "uniform": {**COMMON, "q": []},
     "mission": {**COMMON, "q": [0.9, 0.05, 0.05], "mission": True, "lambda_move": 0.5},
+    "mlo": {**COMMON, "q": [0.9, 0.05, 0.05], "mission": True, "lambda_move": 0.5, "cell_m": 5.0,
+            "r": 8, "sonar_class": 0.0, "mag_range": 2,
+            "area_r0": 13, "area_r1": 16, "area_c0": 3, "area_c1": 16},
     "hunt": {**COMMON, "q": [0.9, 0.05, 0.05], "mission": True, "lambda_move": 0.5, "inspect": True},
 }
 
