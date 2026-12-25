@@ -170,7 +170,7 @@ private:
         std::vector<std::vector<std::pair<double, int>>> score(m_.num_cells);
         for (int q = 0; q < m_.num_cells; ++q)
             for (const MagEntry& f : m_.mag_footprint(q)) {
-                if (f.cell == q || !m_.in_area(f.cell)) continue;
+                if ((f.cell == q && c.mine_trigger >= 1) || !m_.in_area(f.cell)) continue;
                 const double M = c.mag_moment_mine, s = M * f.g;
                 const double var = c.mag_sigma * c.mag_sigma + m_.mag_map_var(q) + M * M * (f.e2 - f.g * f.g);
                 score[f.cell].push_back({-s * s / var, q});
@@ -187,8 +187,13 @@ private:
         if (check_.empty()) return -1;
         if (!contact(b, k)) return -1;
         for (int q : check_[k])
-            if (!contact(b, q)) return q;
+            if (!contact(b, q) || can_pass_over(b, q)) return q;
         return -1;
+    }
+    // mine_trigger < 1: is staying above cell k within the shield?
+    bool can_pass_over(const FactoredBelief& b, int k) const {
+        const Config& c = m_.cfg();
+        return c.mine_trigger < 1 && (c.shield_delta <= 0 || c.mine_trigger * b.cell_marginals()[k * m_.L + 1] <= c.shield_delta);
     }
     static bool contact(const FactoredBelief& b, int k) { return b.cell_marginals()[k * b.model().L] < 0.5; }
 

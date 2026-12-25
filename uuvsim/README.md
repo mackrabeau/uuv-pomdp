@@ -352,11 +352,19 @@ until it knows what it is. It never has to: checks compete with every other
 option.
 
 The sonar here looks in all directions; a real side-scan has a gap below the
-vehicle. Entering a mine's cell still counts as a strike, so the vehicle checks
-from the side instead of flying over.
+vehicle. Entering a mine's cell counts as a strike, so the vehicle checks from
+the side.
+
+`mine_trigger` < 1 lets it fly over instead: each step above a mine sets it off
+with that probability, and the strike cost, the shield and the paths use the
+reduced risk. The `mlo-over` setup is `mlo` with `mine_trigger=0.01` and no cost
+for passing over objects. The 0.01 is a placeholder, no published value was
+found. The shield still limits the risk per step, so with a much larger
+`mine_trigger` the vehicle avoids likely mines again.
 
 ```
 python uuvsim/scripts/mag_runs.py --setup mlo --boundary water --variants map both check
+python uuvsim/scripts/mag_runs.py --setup mlo-over --boundary water --variants check
 ```
 
 Not modelled: the vehicle's own magnetism, dropouts, tides, magnetic storms.

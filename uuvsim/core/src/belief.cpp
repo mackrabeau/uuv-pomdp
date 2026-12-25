@@ -189,7 +189,7 @@ double safety_cost_joint(const Model& m, const Belief& b, int a) {
 }
 
 double strike_prob(const Model& m, const Belief& b, int a) {
-    return b.expect_next(m, a, [&](int q, const double* cells) { return cells[q * m.L + 1]; });
+    return m.cfg().mine_trigger * b.expect_next(m, a, [&](int q, const double* cells) { return cells[q * m.L + 1]; });
 }
 
 std::unique_ptr<Belief> make_belief(const std::string& kind, const Model& m, int p0) {

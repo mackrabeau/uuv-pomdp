@@ -43,13 +43,13 @@ struct StepRecord {
     double H_fact = 0, H_pos = 0, rao = 0;
     // costs of the step that led here
     double c_safe = 0;        // expected safety cost c_safe(pi_{t-1}, u), joint belief
-    double p_strike = 0;      // P(mine at the cell reached | pi_{t-1}, u): the risk taken
+    double p_strike = 0;      // P(mine at the cell reached | pi_{t-1}, u) * mine_trigger: the risk taken
     double c_exp = 0;         // realised lambda_exp * (I(pi_t) - I(pi_{t-1}))
     double cost = 0;          // c_safe + c_exp
     double disc_cost = 0;     // cumulative sum beta^s cost_s
     int mine_exposure = 0;    // cumulative steps within d_min of a mine
     int obj_exposure = 0;     // cumulative steps within d_min of an object
-    int mine_strikes = 0;     // cumulative ENTRIES into a mine cell
+    int mine_strikes = 0;     // cumulative ENTRIES into a mine cell; mine_trigger < 1: mines that went off
     int obj_strikes = 0;      // cumulative entries into an object cell (collisions if objects_block)
     int mine_occupancy = 0;   // cumulative steps spent on a mine cell
     int obj_occupancy = 0;    // cumulative steps spent on an object cell (parking)

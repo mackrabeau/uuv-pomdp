@@ -194,6 +194,7 @@ PYBIND11_MODULE(_core, mod) {
         .def_readwrite("beta", &Config::beta)
         .def_readwrite("strike_mine", &Config::strike_mine)
         .def_readwrite("strike_obj", &Config::strike_obj)
+        .def_readwrite("mine_trigger", &Config::mine_trigger)
         .def_readwrite("stay_no_slip", &Config::stay_no_slip)
         .def_readwrite("objects_block", &Config::objects_block)
         .def_readwrite("safety_eval", &Config::safety_eval)
@@ -265,7 +266,7 @@ PYBIND11_MODULE(_core, mod) {
             py::object o = py::cast(c);
             py::dict d;
             for (const char* k : {"n", "r", "L", "q", "slip", "eps", "sonar_class", "p0", "known_position", "d_min", "lambda_exp",
-                                  "lambda_mine", "lambda_obj", "strike_mine", "strike_obj", "stay_no_slip", "objects_block", "safety_eval", "shield_delta", "beta", "horizon", "particles", "resample_threshold",
+                                  "lambda_mine", "lambda_obj", "strike_mine", "strike_obj", "mine_trigger", "stay_no_slip", "objects_block", "safety_eval", "shield_delta", "beta", "horizon", "particles", "resample_threshold",
                                   "rh_depth", "rh_samples", "mcts_sims", "mcts_depth", "rollout_depth", "ucb_c",
                                   "pw_k", "pw_alpha", "rollout_eps", "threads", "eval", "value_net", "boundary", "initial_scan", "safe_launch", "world_q",
                                   "world_mines", "world_objects", "world_mines_in_area", "world_scale", "mcts_cc", "cc_budget", "path_risk_weight", "path_block",

@@ -75,14 +75,14 @@ std::vector<double> safe_distance_field(const Model& m, const std::vector<double
     const int nc = m.num_cells, L = m.L;
     constexpr double inf = std::numeric_limits<double>::infinity();
     auto hazard = [&](int k) {
-        double hz = L > 1 ? cells[k * L + 1] : 0.0;
+        double hz = L > 1 ? c.mine_trigger * cells[k * L + 1] : 0.0;
         if (c.objects_block && L > 2) hz += cells[k * L + 2];
         return hz;
     };
     // risk counts only above the prior's baseline: every unscanned route
     // carries that baseline, and the sensor scans cells before they are entered
     const auto& q = m.prior();
-    double h0 = L > 1 ? q[1] : 0.0;
+    double h0 = L > 1 ? c.mine_trigger * q[1] : 0.0;
     if (c.objects_block && L > 2) h0 += q[2];
     // slip-aware entry risk: intending to enter k lands on k w.p. 1 - slip,
     // else on a neighbour of k (paper eq. 4), so a cell next to a likely mine
@@ -100,7 +100,7 @@ std::vector<double> safe_distance_field(const Model& m, const std::vector<double
         for (int k = 0; k < nc; ++k) {
             double mx = 0;
             for (int l = 0; l < L; ++l) mx = std::max(mx, cells[k * L + l]);
-            if (mx >= 0.8) pk[k] = cells[k * L + 1];
+            if (mx >= 0.8) pk[k] = c.mine_trigger * cells[k * L + 1];
         }
     }
     std::vector<double> enter(nc), d(nc, inf);

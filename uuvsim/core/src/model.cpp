@@ -57,6 +57,7 @@ void Config::validate() const {
     if (strike_mine < 0 || strike_obj < 0) throw std::invalid_argument("strike costs must be >= 0");
     if (safety_eval != "exact_root" && safety_eval != "marginal")
         throw std::invalid_argument("safety_eval must be exact_root or marginal");
+    if (mine_trigger < 0 || mine_trigger > 1) throw std::invalid_argument("mine_trigger must be in [0,1]");
     if (shield_delta < 0 || shield_delta > 1) throw std::invalid_argument("shield_delta must be in [0,1]");
     if (particles < 1) throw std::invalid_argument("particles must be >= 1");
     {
@@ -306,7 +307,7 @@ Model::Model(const Config& cfg) : cfg_(cfg) {
     if (L > 1) lambda_[1] = cfg_.lambda_mine;
     if (L > 2) lambda_[2] = cfg_.lambda_obj;
     strike_.assign(L, 0.0);
-    if (L > 1) strike_[1] = cfg_.strike_mine;
+    if (L > 1) strike_[1] = cfg_.strike_mine * cfg_.mine_trigger;
     if (L > 2) strike_[2] = cfg_.strike_obj;
 
     init_mag();

@@ -8,6 +8,9 @@
     mission       sparse + clearance mission: start in a 3x3 home square (known
                   clear), clear the area to 95 %, return home; effort 0.5 per
                   move. Area and true map: apply_mission_defaults
+    mlo-over      mlo, but the UUV passes above mines and objects: a mine goes off
+                  with probability 0.01 per step above it (placeholder), and
+                  objects cost nothing to pass over
     hunt          mission + "inspect" action: identification sensor, radius 1,
                   99 % accurate
     mlo           mission at 5 m cells with separate sensor ranges, for the
@@ -38,6 +41,7 @@ SETUPS = {
             "area_r0": 13, "area_r1": 16, "area_c0": 3, "area_c1": 16},
     "hunt": {**COMMON, "q": [0.9, 0.05, 0.05], "mission": True, "lambda_move": 0.5, "inspect": True},
 }
+SETUPS["mlo-over"] = {**SETUPS["mlo"], "mine_trigger": 0.01, "strike_obj": 0.0}
 
 
 # true map of the missions: exact counts, whatever the agent's prior q is

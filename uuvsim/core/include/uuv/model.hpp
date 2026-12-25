@@ -179,7 +179,7 @@ public:
     double hazard(int p, const double* cells) const {
         return hazard_r(p, cells) + strike_[1] * cells[p * L + 1];
     }
-    // the same without the MINE strike term: hazard = hazard_r + strike_mine * P(mine at p).
+    // the same without the MINE strike term: hazard = hazard_r + strike(1) * P(mine at p).
     // Separates the constrained quantity (mine strikes) from the rest of the cost.
     double hazard_r(int p, const double* cells) const {
         double h = 0;

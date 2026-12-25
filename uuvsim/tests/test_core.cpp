@@ -1479,6 +1479,27 @@ static void test_magnetometer() {
         for (int k = 0; k < ep.model().num_cells; ++k)
             declared += ep.true_map()[k] == 1 && cells[k * 3 + 1] >= c.declare_p;
         CHECK(checks > 0 && declared >= 2, "dest_check: %d check steps, %d of 4 mines declared", checks, declared);
+        // mine_trigger < 1: it may pass above contacts; strikes are then rare
+        c.mine_trigger = 0.01, c.strike_obj = 0;
+        int above = 0, strikes = 0;
+        for (const uint64_t seed : {7, 8, 9}) {
+            Episode over(c, "rbpf", "dest", seed);
+            over.run();
+            above += over.log().back().mine_occupancy, strikes += over.log().back().mine_strikes;
+        }
+        CHECK(above > 0 && strikes <= above, "mine_trigger=0.01: %d steps above mines, %d strikes", above, strikes);
+        const Model mo(c);
+        const FactoredBelief fb(mo, c.p0);
+        Config c1 = c;
+        c1.mine_trigger = 1;
+        const Model m1(c1);
+        const FactoredBelief f1(m1, c.p0);
+        for (int a = 0; a < 9; ++a)
+            CHECK(std::abs(strike_prob(mo, fb, a) - 0.01 * strike_prob(m1, f1, a)) < 1e-12, "strike_prob doesn't scale with mine_trigger");
+        c.mine_trigger = 0;
+        Episode never(c, "rbpf", "dest", 7);
+        never.run();
+        CHECK(never.log().back().mine_strikes == 0, "mine_trigger=0 still gave a strike");
         c.mag_mines = false;
         bool threw = false;
         try { c.validate(); } catch (const std::invalid_argument&) { threw = true; }

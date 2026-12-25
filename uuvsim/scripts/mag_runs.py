@@ -43,7 +43,8 @@ def episode_row(ep, cfg, horizon, window):
     declared = ep.area_mask & (p_mine >= cfg.declare_p)
     w = slice(0, window + 1)  # fixed step window: failed runs last longer
     return {"success": int(log["complete"][-1]), "steps": int(log["t"][-1]) if log["complete"][-1] else horizon,
-            "mine_strikes": int(log["mine_strikes"][-1]), "mines_found": float(log["area_mines_found"][-1]),
+            "mine_strikes": int(log["mine_strikes"][-1]), "steps_over_mines": int(log["mine_occupancy"][-1]),
+            "mines_found": float(log["area_mines_found"][-1]),
             "declared": int((declared & (ep.true_map == 1)).sum()), "false_declared": int((declared & (ep.true_map != 1)).sum()),
             "map_error": float(log["hamming"][-1]), "pos_error": float(np.mean(log["msee_pos"][w])),
             "drift_error": float(np.mean(np.abs(log["mag_drift"] - log["mag_drift_est"])[w])),
@@ -52,7 +53,7 @@ def episode_row(ep, cfg, horizon, window):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--setup", default="mission", choices=["mission", "mlo"])
+    ap.add_argument("--setup", default="mission", choices=["mission", "mlo", "mlo-over"])
     ap.add_argument("--variants", nargs="+", default=["off", "map", "mines", "both"], choices=list(VARIANTS))
     ap.add_argument("--boundary", nargs="+", default=["clip", "water"], choices=["clip", "water"])
     ap.add_argument("--policy", default="dest", choices=uuvsim.policy_kinds())
@@ -85,7 +86,7 @@ def main():
             col = {k: [r[k] for r in res] for k in res[0]}
             first = first or col
             line = f"  {name:6s}"
-            for k, label, scale in (("success", "success %", 100), ("pos_error", "pos err", 1), ("mine_strikes", "strikes", 1),
+            for k, label, scale in (("success", "success %", 100), ("pos_error", "pos err", 1), ("mine_strikes", "strikes", 1), ("steps_over_mines", "over mines", 1),
                                     ("mines_found", "found", 1), ("declared", "declared", 1), ("false_declared", "false decl", 1), ("steps", "steps", 1), ("drift_error", "drift err nT", 1)):
                 m, h = mean_ci(col[k])
                 star = "*" if col is not first and k != "drift_error" and paired_diff(col[k], first[k])["significant"] else " "

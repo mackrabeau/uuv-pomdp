@@ -17,7 +17,7 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-enum Stream : uint64_t { kMap = 1, kEnv = 2, kFilter = 3, kPolicy = 4, kInitScan = 5, kSeabed = 6, kMag = 7, kMagDrift = 8 };
+enum Stream : uint64_t { kMap = 1, kEnv = 2, kFilter = 3, kPolicy = 4, kInitScan = 5, kSeabed = 6, kMag = 7, kMagDrift = 8, kTrigger = 9 };
 
 // seabed_seed / mag_seed < 0: one seabed and one magnetic map per episode seed, from their own streams
 Config with_world_seeds(Config c, uint64_t seed) {
@@ -226,10 +226,14 @@ void Episode::record(int action, double c_safe, double c_exp, double c_clear, do
     }
     r.mine_exposure = (prev ? prev->mine_exposure : 0) + (mine ? 1 : 0);
     r.obj_exposure = (prev ? prev->obj_exposure : 0) + (obj ? 1 : 0);
-    // a strike is an ENTRY into a hazard cell (moved this step, incl. by slip);
+    // a strike is an ENTRY into a hazard cell (moved this step, incl. by slip), if the mine goes off;
     // occupancy counts every step spent on one (parking diagnostic)
     const bool moved = action >= 0 && path_.size() >= 2 && path_[path_.size() - 2] != pos_;
-    r.mine_strikes = (prev ? prev->mine_strikes : 0) + (moved && map_[pos_] == 1 ? 1 : 0);
+    bool strike = moved && map_[pos_] == 1;
+    const double trigger = m.cfg().mine_trigger;
+    if (trigger < 1)  // any step above a mine can set it off
+        strike = action >= 0 && map_[pos_] == 1 && Rng(hash_seed(hash_seed(seed_, kTrigger), (uint64_t)t_)).uniform() < trigger;
+    r.mine_strikes = (prev ? prev->mine_strikes : 0) + (strike ? 1 : 0);
     // with obstacles an object "strike" is a collision (blocked attempt)
     const bool obj_hit = model_.blocks() ? (action >= 0 && collided_) : (moved && map_[pos_] == 2);
     r.obj_strikes = (prev ? prev->obj_strikes : 0) + (obj_hit ? 1 : 0);

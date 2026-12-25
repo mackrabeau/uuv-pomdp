@@ -163,6 +163,11 @@ struct Config {
     // Defaults chosen with scripts/safety_tradeoff.py (strikes vs mapping).
     double strike_mine = 300.0;
     double strike_obj = 30.0;
+    // P(a mine goes off | the UUV is in its cell), per step. 1 = every entry is
+    // a strike (paper). Below 1 the UUV passes above mines at mag_height: each
+    // step over one is a strike with this probability, and the strike cost, the
+    // shield and the paths use the reduced risk. Placeholder values, no data.
+    double mine_trigger = 1.0;
 
     // ==== safety evaluation and constraints ====
     // how planners evaluate the safety cost of the action they execute:
